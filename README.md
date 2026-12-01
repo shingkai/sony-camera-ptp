@@ -9,7 +9,7 @@ Control Sony cameras from your computer over USB, in pure Rust: take pictures (s
 
 It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
 
-> **Version 0.1.** Tested on the Sony RX100 IV and a7 III but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
+> **Version 0.1.** Tested on the Sony RX100 IV and a7 III, on Linux and macOS, but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
 ## Quick start
 
@@ -32,7 +32,7 @@ sudo udevadm control --reload-rules
 
 `TAG+="uaccess"` covers users logged in at the machine. Over SSH or on a headless machine (e.g. a Raspberry Pi), also add yourself to the `plugdev` group with `sudo usermod -aG plugdev $USER` and log in again. Then unplug and replug the camera. If a file manager or `gphoto2` grabs the camera when you plug it in, close it (the tool will say the camera is busy).
 
-**macOS** (not yet tested): the system's `ptpcamerad` claims cameras when they're plugged in. Quit Image Capture and Photos, or run `killall ptpcamerad`, before using the camera.
+**macOS:** the first time you plug in a camera, macOS asks whether to allow the accessory to connect; allow it. The system's `ptpcamerad` then claims the camera, and the tool says the camera is busy. Quit Image Capture and Photos, run `killall -9 ptpcamerad` (it ignores a plain `killall`), and retry. launchd restarts `ptpcamerad` within seconds, but it doesn't take back a camera that's already connected. Expect to do this again after plugging a camera in.
 
 **Windows** isn't supported yet.
 

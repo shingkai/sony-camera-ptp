@@ -4,9 +4,17 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ## [Unreleased]
 
+### Tested
+
+- macOS (15.5, Apple silicon) with the RX100 IV and a7 III: `validate` passes all checks on both, including capture (RAW+JPEG on the a7 III). Recovery after a killed client and unplug detection also tested on the RX100 IV.
+
 ### Fixed
 
 - On macOS, unplugging the camera during a transfer now reports `Error::Disconnected` instead of `USB error: … unknown (error 0xe00002d8)`.
+
+### Changed
+
+- The busy-interface error and the README now say to run `killall -9 ptpcamerad` on macOS; `ptpcamerad` ignores a plain `killall`. The README also mentions macOS's one-time prompt to allow a new USB accessory.
 
 ## [0.1.0] - 2026-12-01
 

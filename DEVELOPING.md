@@ -88,12 +88,12 @@ Found on the RX100 IV and a7 III. All are handled in the library.
 - **On Linux, an unplug during a transfer often fails with EPROTO**, not "no device": the host controller sees a transaction error before the hub reports the port change (likelier behind hubs). **On macOS it fails with `kIOReturnNotReady`** (`0xe00002d8`), which nusb reports as `Unknown`. In both cases the transport checks the control pipe and reports `Disconnected`.
 - **A killed client leaves the rest of a data phase queued**, and its session open. Connect drains the pipe and closes the stale session.
 - **A class DeviceReset ends the session.** Recovery redoes the full handshake.
+- **On macOS, `ptpcamerad` can hold the interface** (the library reports `InterfaceBusy` and never kills processes). It claims a camera when it's plugged in (seen with the RX100 IV on macOS 15.5), and ignores SIGTERM; `killall -9 ptpcamerad` frees the camera. launchd restarts it within seconds; the restarted copy doesn't take a camera that's already attached, and didn't take the a7 III back after the camera was power-cycled either. It leaves a session open, which connect closes. macOS also asks once per new device whether to allow the USB accessory to connect.
 
 ## Limitations and open questions
 
 - **v3 has not run on a camera.** The v3 paths (two-list parsing, extended codes, PC Remote priority, string writes, direct exposure writes) follow the PTP 3 reference and are covered by scripted tests only.
 - **Live-view frame rate varies.** Over long sessions it swung between about 1 and 30 fps on both bodies, with old and new builds alike. The cause, on the camera side, is unknown.
-- **macOS is untested.** `ptpcamerad` must be stopped first; the library reports `InterfaceBusy` and never kills processes.
 - **Windows is out of scope.** Cameras bind to the WPD/MTP driver, which `nusb` can't use; it would need a WinUSB driver or a WPD backend.
 - **USB only.** PTP/IP (network) fits the transport trait but isn't implemented.
 - **Firmware version.** `DeviceInfo.DeviceVersion` isn't the menu firmware version on every body (the RX100 IV reports `1.0` with firmware 1.30).
