@@ -6,7 +6,8 @@
 //! starts with a `u32` offset and `u32` size of the JPEG; v3 adds a `u32`
 //! offset and size of focal-frame info. At most 30 frames per second: no
 //! two requests within 33 ms. A frame that isn't ready yet comes back with
-//! size 0 and `AccessDenied`: retry.
+//! size 0 and `AccessDenied`: retry. A dataset with an empty image is
+//! treated the same way.
 
 use core::time::Duration;
 use std::time::Instant;
@@ -124,9 +125,11 @@ impl<T: PtpTransport> SonyCamera<T> {
     }
 
     /// Get one live-view frame. Paces requests to at most 30 per second and
-    /// retries for up to 3 s while the camera has no frame ready; if live
-    /// view turned off meanwhile, fails with
-    /// [`Error::LiveViewUnavailable`]. When Live View
+    /// retries for up to 3 s while the camera has no frame ready (it
+    /// answers `AccessDenied`, or sends an empty image). If live view turned
+    /// off meanwhile, fails with [`Error::LiveViewUnavailable`]; otherwise
+    /// with the `AccessDenied` response, or [`Error::NotReady`] if every
+    /// answer was an empty image. When Live View
     /// Status (from the last snapshot) isn't enabled, waits up to 3 s for
     /// it (see [`wait_live_view_ready`](Self::wait_live_view_ready)), then
     /// fails with [`Error::LiveViewUnavailable`].
@@ -148,6 +151,7 @@ impl<T: PtpTransport> SonyCamera<T> {
             self.live_view_info_read = true;
         }
         let give_up = Instant::now() + NOT_READY_BUDGET;
+        let mut denied = false;
         while Instant::now() < give_up {
             if let Some(t) = self.last_live_view {
                 let wait = MIN_FRAME_INTERVAL.saturating_sub(t.elapsed());
@@ -163,10 +167,16 @@ impl<T: PtpTransport> SonyCamera<T> {
                 &topts.clone().with_max_in_bytes(Some(16 << 20)),
             )?;
             if r.code() == ResponseCode::ACCESS_DENIED {
+                denied = true;
                 continue;
             }
             r.ok_or_error(OpCode::GET_OBJECT)?;
-            return LiveViewFrame::parse(&buf, self.protocol_version().is_v3());
+            let frame = LiveViewFrame::parse(&buf, self.protocol_version().is_v3())?;
+            // An empty image is no frame yet either.
+            if frame.jpeg.is_empty() {
+                continue;
+            }
+            return Ok(frame);
         }
         // No frame for the whole budget: live view may have been turned off
         // since the last snapshot (playback, a menu). Say so if it was.
@@ -178,10 +188,17 @@ impl<T: PtpTransport> SonyCamera<T> {
         {
             return Err(Error::LiveViewUnavailable { status: raw as u8 });
         }
-        Err(Error::Response {
-            op: OpCode::GET_OBJECT,
-            code: ResponseCode::ACCESS_DENIED,
-        })
+        if denied {
+            Err(Error::Response {
+                op: OpCode::GET_OBJECT,
+                code: ResponseCode::ACCESS_DENIED,
+            })
+        } else {
+            // Only empty images: the camera never said AccessDenied.
+            Err(Error::NotReady {
+                hint: "the camera sent only empty live-view frames; try again",
+            })
+        }
     }
 }
 

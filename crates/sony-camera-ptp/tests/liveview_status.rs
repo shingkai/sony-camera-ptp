@@ -23,6 +23,8 @@ struct SimCamera {
     snapshots: u32,
     /// `GetObject` on the live-view handle answers `AccessDenied`.
     deny_frames: bool,
+    /// `GetObject` calls that answer `OK` with an empty image first.
+    empty_frames: u32,
     events_waited: u32,
 }
 
@@ -36,13 +38,19 @@ impl SimCamera {
             then,
             snapshots: 0,
             deny_frames: false,
+            empty_frames: 0,
             events_waited: 0,
         }
     }
 
     /// A v2 live-view dataset: image offset and size, then the image.
-    fn frame(&self) -> Vec<u8> {
-        let jpeg = &JPEG;
+    fn frame(&mut self) -> Vec<u8> {
+        let jpeg: &[u8] = if self.empty_frames > 0 {
+            self.empty_frames -= 1;
+            &[]
+        } else {
+            &JPEG
+        };
         let mut b = Vec::new();
         b.extend_from_slice(&8u32.to_le_bytes());
         b.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
@@ -265,4 +273,21 @@ fn stays_disabled_times_out() {
     let waited = t.elapsed();
     assert!(waited >= Duration::from_millis(200), "{waited:?}");
     assert!(waited < Duration::from_secs(2), "{waited:?}");
+}
+
+#[test]
+fn empty_images_are_retried_until_a_frame_comes() {
+    let mut cam = stale_disabled();
+    cam.transport_mut().empty_frames = 3;
+    let f = cam.live_view_frame().unwrap();
+    assert_eq!(f.jpeg, JPEG);
+    assert_eq!(cam.transport_mut().empty_frames, 0);
+}
+
+#[test]
+fn only_empty_images_is_not_ready() {
+    let mut cam = stale_disabled();
+    cam.transport_mut().empty_frames = u32::MAX;
+    let e = cam.live_view_frame().unwrap_err();
+    assert!(matches!(e, Error::NotReady { .. }), "{e:?}");
 }

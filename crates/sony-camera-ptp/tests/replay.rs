@@ -8,9 +8,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sony_camera_ptp::codes::PropCode;
+use sony_camera_ptp::codes::{ObjectHandle, OpCode, PropCode};
 use sony_camera_ptp::sony::values::ShootingFileInfo;
 use sony_camera_ptp::transport::replay::ReplayTransport;
+use sony_camera_ptp::transport::{
+    Command, DataPhase, Event, PtpTransport, RecoveryOutcome, Response, TransactionOptions,
+    TransportCapabilities,
+};
 use sony_camera_ptp::{CameraModel, CaptureOptions, ConnectOptions, ProtocolVersion, SonyCamera};
 
 fn fixture(model: &str, name: &str) -> PathBuf {
@@ -103,16 +107,76 @@ fn one_shot_then_drain() {
     }
 }
 
+/// Replays a trace, giving each live-view dataset a v2 header (image at
+/// offset 8, filling the rest). Redacted traces elide the whole dataset, so
+/// it would replay as zeros: an empty image, which `live_view_frame` treats
+/// as no frame yet.
+struct LiveViewHeaders(ReplayTransport);
+
+impl PtpTransport for LiveViewHeaders {
+    fn open_session(
+        &mut self,
+        id: u32,
+        o: &TransactionOptions,
+    ) -> sony_camera_ptp::Result<Response> {
+        self.0.open_session(id, o)
+    }
+    fn close_session(&mut self, o: &TransactionOptions) -> sony_camera_ptp::Result<Response> {
+        self.0.close_session(o)
+    }
+    fn transaction(
+        &mut self,
+        cmd: &Command,
+        data: DataPhase<'_>,
+        o: &TransactionOptions,
+    ) -> sony_camera_ptp::Result<Response> {
+        let live_view =
+            cmd.op() == OpCode::GET_OBJECT && cmd.params() == [ObjectHandle::SONY_LIVE_VIEW.0];
+        match data {
+            DataPhase::In(w) if live_view => {
+                let mut buf = Vec::new();
+                let r = self.0.transaction(cmd, DataPhase::In(&mut buf), o)?;
+                if buf.len() > 8 {
+                    let len = (buf.len() - 8) as u32;
+                    buf[0..4].copy_from_slice(&8u32.to_le_bytes());
+                    buf[4..8].copy_from_slice(&len.to_le_bytes());
+                }
+                w.write_all(&buf).unwrap();
+                Ok(r)
+            }
+            data => self.0.transaction(cmd, data, o),
+        }
+    }
+    fn next_event(&mut self, t: Duration) -> sony_camera_ptp::Result<Option<Event>> {
+        self.0.next_event(t)
+    }
+    fn recover(&mut self) -> sony_camera_ptp::Result<RecoveryOutcome> {
+        self.0.recover()
+    }
+    fn capabilities(&self) -> TransportCapabilities {
+        self.0.capabilities()
+    }
+}
+
 #[test]
 fn live_view_frames() {
     for (body, _) in BODIES {
-        let mut cam = connect(body, "liveview");
+        let t = ReplayTransport::from_path(fixture(body, "liveview")).expect("fixture");
+        assert!(t.is_redacted(), "fixtures must be redacted");
+        let mut cam =
+            SonyCamera::connect(LiveViewHeaders(t), ConnectOptions::default()).expect("connect");
         for _ in 0..30 {
             // Frame data is elided in the fixture; the request sequence and
             // the dataset framing are what's checked.
-            cam.live_view_frame().expect(body);
+            let f = cam.live_view_frame().expect(body);
+            assert!(!f.jpeg.is_empty(), "{body}");
         }
-        finish(cam);
+        cam.close().expect("close");
+        assert_eq!(
+            cam.transport_mut().0.remaining(),
+            0,
+            "trace not fully replayed"
+        );
     }
 }
 

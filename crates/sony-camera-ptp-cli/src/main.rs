@@ -586,7 +586,10 @@ fn live_view(
             } + iv;
         }
         let f = match cam.live_view_frame() {
-            Ok(f) => f,
+            Ok(f) => {
+                failures = 0;
+                f
+            }
             // Permanent, or already waited for in `live_view_frame`.
             Err(e @ (Error::Disconnected | Error::LiveViewUnavailable { .. })) => {
                 break Err(e.into());
@@ -605,16 +608,6 @@ fn live_view(
                 continue;
             }
         };
-        // An empty image has nothing to save or stream: retry like a failure.
-        if f.jpeg.is_empty() {
-            failures += 1;
-            if failures >= LIVE_VIEW_MAX_FAILURES {
-                break Err("the camera sent empty live-view frames".into());
-            }
-            eprintln!("warning: empty live-view frame; retrying");
-            continue;
-        }
-        failures = 0;
         match out {
             Some(dir) => {
                 // Eight digits keep names in order for 38 days at 30 fps.
