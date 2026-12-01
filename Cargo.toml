@@ -3,7 +3,11 @@ members = ["crates/sony-camera-ptp", "crates/sony-camera-ptp-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["sony", "camera", "ptp", "usb", "tethering"]
+categories = ["multimedia::images", "hardware-support"]
+repository = "https://github.com/shingkai/sony-camera-ptp"

@@ -1,45 +1,149 @@
 # sony-camera-ptp
 
-A pure-Rust library for controlling Sony cameras over USB with PTP and Sony's Camera Control PTP extensions, the protocol behind the cameras' **PC Remote** mode. It covers both protocol versions: **PTP 2** for bodies from before 2020 and **PTP 3** for 2020 and later.
+[![crates.io](https://img.shields.io/crates/v/sony-camera-ptp.svg)](https://crates.io/crates/sony-camera-ptp)
+[![docs.rs](https://img.shields.io/docsrs/sony-camera-ptp)](https://docs.rs/sony-camera-ptp)
+[![CI](https://github.com/shingkai/sony-camera-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/shingkai/sony-camera-ptp/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-> **Status: early development, no release yet.** Everything below works on the two v2 bodies we test with (RX100 IV, a7 III), and replay tests recorded from them are in the repo. The v3 code paths follow Sony's PTP 3 reference but haven't run on a v3 camera yet.
+Control Sony cameras from your computer over USB, in pure Rust: take pictures (single, burst, bulb), download them, stream live view, and change settings like ISO, shutter speed and aperture.
 
-## What it does
+It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
 
-| Feature | v2 | v3 |
-| :--- | :--- | :--- |
-| USB discovery, PC Remote / MTP / Mass Storage detection | ✓ tested | ✓ |
-| Connect and protocol negotiation (asks for v3, falls back to what the camera speaks) | ✓ tested | from the reference |
-| Every property and control, with names, types, allowed values and enabled state | ✓ tested | from the reference (two enum lists per property) |
-| Property writes (`set_property`, `set_property_and_wait`) | ✓ tested | from the reference |
-| Exposure settings (F-number, shutter, ISO, exposure and flash compensation) | ✓ tested, by batched stepping | from the reference, direct writes |
-| Shutter buttons (S1/S2), capture with autofocus | ✓ tested | from the reference |
-| Bulb capture | ✓ tested | from the reference |
-| Downloading shots, including RAW+JPEG | ✓ tested | from the reference |
-| Burst capture and download (`CaptureOptions::with_hold`) | ✓ tested | from the reference |
-| One-shot release (`RequestOneShooting` / `S1 & S2`) | ✓ tested | from the reference |
-| Live view (JPEG frames, up to 30 fps) | ✓ tested | from the reference, plus focal-frame data |
-| v3 extended codes (`0xE000`-`0xFFFF`, vendor code version 3.10+) and PC Remote priority (`0xD25A`) | n/a | from the reference |
-| String properties (`set_property_value`) | n/a | from the reference |
-| Other buttons and notch controls (AEL, Near/Far, focus magnifier, ...) | raw access | raw access |
-| Recording, redacting and replaying traces | ✓ | ✓ |
+> **Version 0.1.** Tested on the Sony RX100 IV and a7 III. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
-The library returns raw bytes (JPEG/ARW files, live-view JPEGs) and parsed PTP data. Decoding images and streaming are left to your application.
+## Quick start
+
+### 1. Set up the camera
+
+- In the camera's menu, set **USB Connection** to **PC Remote**. (Not "MTP" or "Mass Storage".)
+- If the camera has a **Still Image Save Destination** setting, choose one that includes the PC.
+- Keep the camera in a shooting mode, not playback.
+- Connect it with a USB cable.
+
+### 2. Set up your computer
+
+**Linux:** give your user access to Sony USB devices with a udev rule:
+
+```sh
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="054c", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
+  | sudo tee /etc/udev/rules.d/70-sony-camera.rules
+sudo udevadm control --reload-rules
+```
+
+`TAG+="uaccess"` covers users logged in at the machine. Over SSH or on a headless machine (e.g. a Raspberry Pi), also add yourself to the `plugdev` group with `sudo usermod -aG plugdev $USER` and log in again. Then unplug and replug the camera. If a file manager or `gphoto2` grabs the camera when you plug it in, close it (the tool will say the camera is busy).
+
+**macOS** (not yet tested): the system's `ptpcamerad` claims cameras when they're plugged in. Quit Image Capture and Photos, or run `killall ptpcamerad`, before using the camera.
+
+**Windows** isn't supported yet.
+
+### 3. Install the command-line tool
+
+With [Rust](https://rustup.rs) 1.85 or newer installed:
+
+```sh
+cargo install sony-camera-ptp-cli
+```
+
+This installs the `sony-camera-ptp` command.
+
+### 4. Try it
+
+```sh
+sony-camera-ptp discover                 # is the camera there, and in PC Remote mode?
+sony-camera-ptp info                     # model, protocol, what it supports
+sony-camera-ptp capture --out photos/    # take a picture and download it
+sony-camera-ptp live-view --out frames/ --frames 30
+sony-camera-ptp set 0xD21E 800 --exposure   # ISO 800
+```
+
+With more than one camera connected, the tool asks which one to use (or pass `--device BUS:ADDRESS`, as shown by `discover`).
+
+## Validate your camera
+
+`validate` runs a set of checks against the connected camera and prints a report:
+
+```sh
+sony-camera-ptp validate
+```
+
+It checks that the camera connects and reports everything the library needs, reads live view, changes one exposure setting and one drive-mode setting **and puts them back**, and takes **one picture** (kept in memory and discarded unless you pass `--out DIR`). It takes under a minute.
+
+The report shows the camera model, the firmware version it reports, the protocol version, and every check's result. It never includes the serial number. For example:
+
+```text
+# sony-camera-ptp validation report
+
+- Camera: ILCE-7M3
+- Firmware (as reported over USB): 3.0
+- Protocol: V2
+...
+| Check | Result | Details | Time |
+|---|---|---|---|
+| Connect | pass | protocol V2 | 0.0 s |
+| Live view | pass | 15 frames, 30.9 fps, ~139 KB each | 0.5 s |
+| Exposure step | pass | ISO Sensitivity: ISO 6400 -> ISO 8000 in 0.7 s, and back | 1.3 s |
+| Capture and download | pass | JPEG 1.7 MB + RAW 49.1 MB in 3.3 s | 3.3 s |
+...
+9 passed, 0 failed, 0 skipped.
+```
+
+Options:
+
+| Option | What it does |
+| :--- | :--- |
+| `--no-capture` | Don't take a picture |
+| `--out DIR` | Save the test picture |
+| `--report FILE` | Also write the report to a file |
+| `--frames N` | Live-view frames to read (default 15) |
+
+For the capture check, point the camera at something with detail (or use manual focus), or it may not be able to focus.
+
+**Please share your report**, especially for a camera that isn't listed as tested below, or if anything fails. [Open a camera report](https://github.com/shingkai/sony-camera-ptp/issues/new?template=camera-report.md) with it. To include a full record of what was sent and received, add `--trace trace.jsonl --redact` (redaction removes serial numbers and image data):
+
+```sh
+sony-camera-ptp --trace trace.jsonl --redact validate --report report.md
+```
+
+## Use the library
+
+```sh
+cargo add sony-camera-ptp
+```
 
 ```rust
 use sony_camera_ptp::transport::usb::{UsbOptions, UsbTransport};
 use sony_camera_ptp::{CaptureOptions, ConnectOptions, SonyCamera};
 
-let transport = UsbTransport::open_first(UsbOptions::default())?;
-let mut cam = SonyCamera::connect(transport, ConnectOptions::default())?;
-for file in cam.capture(&CaptureOptions::default())? {
-    std::fs::write(&file.info.filename, &file.data)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let transport = UsbTransport::open_first(UsbOptions::default())?;
+    let mut cam = SonyCamera::connect(transport, ConnectOptions::default())?;
+    for file in cam.capture(&CaptureOptions::default())? {
+        std::fs::write(&file.info.filename, &file.data)?;
+    }
+    Ok(())
 }
 ```
 
-## Cameras
+More examples, each runnable with `cargo run --example <name>` from this repository:
 
-Sony's compatibility list for Camera Control PTP (Camera Remote Command 2.02.00, June 2026):
+| Example | What it does |
+| :--- | :--- |
+| [`info`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/info.rs) | Print the camera's model, exposure settings and every property |
+| [`capture`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/capture.rs) | Take a picture and save the files |
+| [`live_view`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/live_view.rs) | Save 30 live-view frames |
+| [`set_exposure`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/set_exposure.rs) | Set ISO, shutter speed and aperture |
+| [`burst`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/burst.rs) | Shoot a one-second burst and save every shot |
+
+The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); decoding them is up to your application.
+
+## Supported cameras
+
+**Tested:** Sony **RX100 IV** (DSC-RX100M4) and **a7 III** (ILCE-7M3).
+
+Sony lists the models below as supporting PC Remote control. They should work over USB; models with only a Network tick are controlled over a network, which this library doesn't support yet. Cameras from before 2020 use protocol version 2 (tested); 2020 and later use version 3 (implemented, not yet tested).
+
+<details>
+<summary>Sony's compatibility list</summary>
 
 | Model | PTP 3 | PTP 2 | USB | Network |
 | :--- | :---: | :---: | :---: | :---: |
@@ -91,60 +195,55 @@ Sony's compatibility list for Camera Control PTP (Camera Remote Command 2.02.00,
 
 ¹ No live view. ² No contents transfer mode. ⁴ Sony marks PTP 2 as deprecated on this body and may drop it by 2027.
 
-This crate supports USB only so far; the network column is for reference. Bodies that speak both versions are driven as v3 by default; `ConnectOptions::with_protocol(ProtocolRequest::V2)` (CLI: `--protocol v2`) asks for v2 instead.
+</details>
 
-`SonyCamera::support_tier()` reports `Tested` for the two bodies we own and `Reference` for the rest.
+## Command-line reference
 
-## Where our cameras differ from Sony's references
+Run `sony-camera-ptp help <command>` for every option.
 
-Found while testing the RX100 IV and a7 III. These are handled in the library, as defaults or as per-model data in `Quirks`.
-
-- **The PTP 2 reference shows two enum lists per property; v2 cameras send one.** Sony's v2 example code reads one list too. The two-list form is v3's.
-- **The get/set byte isn't reliable on v2.** Focus mode reads as get-only on the RX100 IV but accepts writes.
-- **v2 exposure stepping works without the controls being listed.** Neither body lists F-number, shutter, ISO or compensation as controls, but `SDIO_ControlDevice` with that code and a signed 8-bit step changes them.
-- **Stepping has its own rules.** The step's size is ignored (any positive value is one notch); a step takes 0.5–0.8 s to show; steps sent close together are sometimes dropped or merged (the RX100 IV drops about half its ISO steps at 200 ms spacing, but takes every shutter step); stepping past an end of the range wraps around (below ISO AUTO to the top of the list); enum lists can hold values the camera never steps to; and a range limit set on the body (e.g. minimum ISO) makes values unreachable. `set_exposure` sends batches with adaptive spacing, aims short, finishes one notch at a time, and gives up if the camera steps around the target. Long moves are about twice as fast as single steps (a7 III shutter 1/200 → BULB, ~39 notches: about 11 s instead of about 26 s).
-- **Focus stays locked after a shot, and exposure steps are ignored meanwhile.** It lasts until a half-press without a shot. The stale "focused" state would also end `capture`'s focus wait too early and lose the shot. `set_exposure` and `capture` release the lock first.
-- **Closing the session right after pressing the shutter can cancel the shot** while the camera is still focusing. Wait for the shot to start (`wait_for_shot_start`) before disconnecting.
-- **With AF-S in focus priority, releasing S1/S2 immediately takes no shot** (a7 III). `capture` holds until focus is found.
-- **Settings read as placeholders for up to ~2 s after the camera appears** (RX100 IV). `capture` waits for real values.
-- **Live view has no frames for a while after a shot** (review image), and over long sessions its frame rate varied between about 1 and 30 fps on both bodies. `live_view_frame` retries for up to 3 s.
-- **On Linux, unplugging during a transfer can show up as a protocol error (EPROTO) rather than "no device".** The transport checks the control pipe and reports `Disconnected`.
-
-## Camera setup
-
-On the camera, set **USB Connection** to **PC Remote** before plugging in, and keep it in a shooting mode. In MTP or Mass Storage mode the camera can't be controlled; the crate detects this and returns `Error::WrongUsbMode`. If **Still Image Save Destination** is "Camera Only", shots never reach the host and `capture` refuses to start.
-
-## Platforms
-
-- **Linux:** supported (development is on a Raspberry Pi 4). The user needs access to the USB device (a local seat with uaccess, or a udev rule), and nothing else may hold the camera (gphoto2, gvfs).
-- **macOS:** should work. `ptpcamerad` grabs cameras on hotplug and must be stopped first; the crate reports `Error::InterfaceBusy` and never kills processes itself.
-- **Windows:** out of scope for now. Cameras bind to the WPD/MTP driver, which this crate's USB backend can't use.
-
-## Workspace
-
-| Crate | Purpose |
+| Command | What it does |
 | :--- | :--- |
-| `sony-camera-ptp` | The library |
-| `sony-camera-ptp-cli` | `sony-camera-ptp`, a thin CLI: control the camera, record traces, test the library |
+| `discover` | List connected Sony cameras and their USB mode |
+| `info` | Model, protocol version and supported operations |
+| `props` | Every property and control with its value |
+| `get CODE` / `set CODE VALUE` | Read or write one property (`--exposure` for ISO, shutter, aperture, compensation) |
+| `capture --out DIR` | Take a picture and download it (`--hold-ms` for a burst, `--bulb SECONDS` for bulb) |
+| `drain --out DIR` | Download pictures already waiting in the camera |
+| `live-view --out DIR` | Save live-view frames |
+| `trigger` | Press the shutter without downloading |
+| `watch` | Print property changes as they happen |
+| `validate` | Check the camera against the library and print a report |
 
-```text
-sony-camera-ptp discover --probe
-sony-camera-ptp info
-sony-camera-ptp props
-sony-camera-ptp set 0xD21E 400 --exposure     # ISO 400 (steps on v2)
-sony-camera-ptp capture --out shots/
-sony-camera-ptp live-view --out frames/ --frames 30
-sony-camera-ptp --redact --trace capture.jsonl capture --out shots/
-```
+Global options: `--device BUS:ADDRESS` picks a camera; `--trace FILE --redact` records what is sent and received.
 
-Rust edition 2024. The library's minimum supported Rust version is 1.85; the CLI may need a newer one.
+## Troubleshooting
 
-## Traces
+| Message | What to do |
+| :--- | :--- |
+| *camera is not in PC Remote mode* | Set **USB Connection** to **PC Remote** on the camera and reconnect |
+| *permission denied* | Add the udev rule above (Linux), then replug the camera |
+| *camera interface is busy* | Another program has the camera: close file managers, photo apps and `gphoto2` (on macOS, `ptpcamerad`) |
+| *no shot: autofocus didn't find focus* | Point the camera at something with detail, or switch to manual focus |
+| *didn't change to the requested value* | The setting can't be changed in the camera's current mode (e.g. shutter speed in P), or the value is outside a limit set in the camera's menu |
+| *the camera saves to its card only* | Set **Still Image Save Destination** to include the PC |
 
-`--trace FILE --redact` records every PTP transaction as JSON lines, with serial numbers masked and image data left out. Redacted traces from our bodies are in `crates/sony-camera-ptp/tests/fixtures/`, and `tests/replay.rs` replays them through the library. A trace from your camera is the best bug report.
+## Changes
+
+See [CHANGELOG.md](https://github.com/shingkai/sony-camera-ptp/blob/main/CHANGELOG.md).
+
+## Developing
+
+How the library works, how Sony's protocol behaves in practice, where cameras differ from Sony's documentation, known limitations, and how to test: see **[DEVELOPING.md](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md)**.
 
 ## License
 
-[MIT](LICENSE). Protocol knowledge comes from Sony's Camera Remote Command PTP references, checked against our own cameras. Sony's documents aren't redistributed here.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/shingkai/sony-camera-ptp/blob/main/LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](https://github.com/shingkai/sony-camera-ptp/blob/main/LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 This project is not affiliated with, endorsed by or supported by Sony. "Sony", "Alpha" and the camera model names are trademarks of their owners. Controlling a camera through third-party software is at your own risk.
