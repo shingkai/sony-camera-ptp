@@ -65,6 +65,11 @@ pub(crate) fn run(cli: &Cli, opts: &Options, report_path: Option<&Path>) -> Resu
     let mut results = Vec::new();
     let t0 = Instant::now();
     let connected = crate::connect(cli);
+    // One line after the fact: connecting logs, which would split it.
+    eprintln!(
+        "  Connect ... {}",
+        if connected.is_ok() { "ok" } else { "FAILED" }
+    );
     let (mut cam, dev) = match connected {
         Ok(c) => c,
         Err(e) => {
@@ -238,7 +243,9 @@ fn live_view(cam: &mut Cam, frames: u32) -> Result<Outcome, BoxErr> {
 
 /// Move one exposure setting one notch and back. Uses the first of ISO,
 /// exposure compensation, shutter speed and aperture that the camera lets
-/// the user change in the current mode.
+/// the user change in the current mode. On v2 the move is a step of the
+/// notch control; on v3 (which has no exposure stepping) a direct write of
+/// the neighbouring settable value.
 fn exposure_step(cam: &mut Cam) -> Result<Outcome, BoxErr> {
     cam.refresh_properties()?;
     let candidates = [
@@ -256,31 +263,27 @@ fn exposure_step(cam: &mut Cam) -> Result<Outcome, BoxErr> {
             "no exposure setting is adjustable in the current mode".into(),
         ));
     };
-    // One step (the other way if the camera is at the end of its range),
-    // then back with set_exposure. A step, not a jump to the next list
-    // value: lists can hold values the camera never steps to.
     let t0 = Instant::now();
     let mut moved = Err(Error::SetNotApplied {
         prop: code,
         current: original.to_string(),
     });
-    for dir in [1, -1] {
-        cam.step(code, dir)?;
-        let end = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(100));
-            if let Some(v) = cam
-                .refresh_properties()?
-                .current(code)
-                .filter(|v| *v != original)
-            {
-                moved = Ok(v);
-                break;
-            }
-        }
-        if moved.is_ok() {
-            break;
-        }
+    if cam.protocol_version().is_v3() {
+        let form = cam.properties().get(code).map(|d| d.form.clone());
+        let Some(target) = form.and_then(|f| neighbour(code, original, &f)) else {
+            return Ok(Outcome::Skip(format!(
+                "{code}: no other settable value to move to"
+            )));
+        };
+        moved = cam.set_exposure(code, target).map(|()| target);
+    } else {
+        // A stale focus lock from an earlier shot makes the camera ignore
+        // steps (set_exposure clears it itself; step doesn't).
+        cam.release_focus_lock()?;
+        // One step (the other way if the camera is at the end of its
+        // range), then back with set_exposure. A step, not a jump to the
+        // next list value: lists can hold values the camera never steps to.
+        step_once(cam, code, original, &mut moved)?;
     }
     let stepped = t0.elapsed();
     let moved = match moved {
@@ -300,6 +303,69 @@ fn exposure_step(cam: &mut Cam) -> Result<Outcome, BoxErr> {
         show(moved),
         stepped.as_secs_f64()
     )))
+}
+
+/// v2: step `code` once (the other way if the first step has no effect) and
+/// wait for the value to change.
+fn step_once(
+    cam: &mut Cam,
+    code: PropCode,
+    original: i128,
+    moved: &mut Result<i128, Error>,
+) -> Result<(), BoxErr> {
+    for dir in [1, -1] {
+        cam.step(code, dir)?;
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(v) = cam
+                .refresh_properties()?
+                .current(code)
+                .filter(|v| *v != original)
+            {
+                *moved = Ok(v);
+                break;
+            }
+        }
+        if moved.is_ok() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The settable value next to `original` in exposure order: the next one up,
+/// or the next one down if `original` is at the top. For an enum, values
+/// with no place in the order (e.g. shutter speed "--") are ignored.
+fn neighbour(code: PropCode, original: i128, form: &PropertyForm) -> Option<i128> {
+    match form {
+        PropertyForm::Enum { settable, .. } => {
+            let here = exposure_order(code, original)?;
+            let mut up: Option<(f64, i128)> = None;
+            let mut down: Option<(f64, i128)> = None;
+            for v in settable.iter().filter_map(PtpValue::as_i128) {
+                let Some(pos) = exposure_order(code, v) else {
+                    continue;
+                };
+                if pos > here && up.is_none_or(|(p, _)| pos < p) {
+                    up = Some((pos, v));
+                } else if pos < here && down.is_none_or(|(p, _)| pos > p) {
+                    down = Some((pos, v));
+                }
+            }
+            up.or(down).map(|(_, v)| v)
+        }
+        PropertyForm::Range { min, max, step } => {
+            let (min, max, step) = (min.as_i128()?, max.as_i128()?, step.as_i128()?);
+            if step <= 0 {
+                return None;
+            }
+            [original + step, original - step]
+                .into_iter()
+                .find(|v| (min..=max).contains(v) && exposure_order(code, *v).is_some())
+        }
+        _ => None,
+    }
 }
 
 /// Change the drive mode to another value it offers, then put it back.
@@ -331,7 +397,11 @@ fn property_write(cam: &mut Cam) -> Result<Outcome, BoxErr> {
         return Ok(Outcome::Skip("drive mode offers only one value".into()));
     };
     cam.set_property_and_wait(code, other, Duration::from_secs(3))?;
-    cam.set_property_and_wait(code, original, Duration::from_secs(3))?;
+    if let Err(e) = cam.set_property_and_wait(code, original, Duration::from_secs(3)) {
+        return Ok(Outcome::Fail(format!(
+            "drive mode changed to 0x{other:X} but couldn't put 0x{original:X} back: {e}"
+        )));
+    }
     Ok(Outcome::Pass(format!(
         "drive mode 0x{original:X} -> 0x{other:X} -> 0x{original:X}"
     )))
@@ -449,7 +519,7 @@ fn render(h: Option<&Header>, results: &[Check]) -> String {
             r,
             "| {} | {result} | {} | {:.1} s |",
             c.name,
-            detail.replace('|', "\\|"),
+            table_cell(detail),
             c.took.as_secs_f64()
         );
     }
@@ -474,6 +544,17 @@ fn render(h: Option<&Header>, results: &[Check]) -> String {
     r
 }
 
+/// Make `s` safe inside one Markdown table cell: escape `|` and fold line
+/// breaks (a multi-line error would split the row).
+fn table_cell(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+        .replace('|', "\\|")
+}
+
 fn finish(report: &str, path: Option<&Path>, results: &[Check]) -> Result<(), BoxErr> {
     println!("\n{report}");
     if let Some(p) = path {
@@ -487,5 +568,51 @@ fn finish(report: &str, path: Option<&Path>, results: &[Check]) -> Result<(), Bo
         Err("some checks failed (see the report above)".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_cell_folds_lines_and_escapes_pipes() {
+        assert_eq!(
+            table_cell("several cameras:\n  1-2 a|b\r\n  1-3\n"),
+            "several cameras:; 1-2 a\\|b; 1-3"
+        );
+    }
+
+    fn list(vals: &[i128]) -> PropertyForm {
+        let v: Vec<PtpValue> = vals.iter().map(|&x| PtpValue::U16(x as u16)).collect();
+        PropertyForm::Enum {
+            settable: v.clone(),
+            readable: v,
+        }
+    }
+
+    #[test]
+    fn neighbour_picks_adjacent_settable_value() {
+        let iso = PropCode::ISO_SENSITIVITY;
+        // Unordered list: the neighbour is by exposure order, not position.
+        let form = list(&[800, 100, 400, 200]);
+        assert_eq!(neighbour(iso, 200, &form), Some(400));
+        // At the top: go down.
+        assert_eq!(neighbour(iso, 800, &form), Some(400));
+        // Nothing else settable.
+        assert_eq!(neighbour(iso, 200, &list(&[200])), None);
+    }
+
+    #[test]
+    fn neighbour_in_range() {
+        let ev = PropCode::EXPOSURE_BIAS_COMPENSATION;
+        let range = |min: i16, max: i16, step: i16| PropertyForm::Range {
+            min: PtpValue::I16(min),
+            max: PtpValue::I16(max),
+            step: PtpValue::I16(step),
+        };
+        assert_eq!(neighbour(ev, 0, &range(-3000, 3000, 300)), Some(300));
+        assert_eq!(neighbour(ev, 3000, &range(-3000, 3000, 300)), Some(2700));
+        assert_eq!(neighbour(ev, 0, &range(-3000, 3000, 0)), None);
     }
 }

@@ -1,7 +1,7 @@
 //! Shoot a one-second burst in continuous drive and save every shot.
 //!
-//! Drive mode values differ by model; this picks the first continuous
-//! mode the camera offers (any value other than single, `1`).
+//! Drive mode values differ by model; this picks the first mode from a
+//! list of known continuous modes (`CONTINUOUS`) that the camera offers.
 //!
 //! ```text
 //! cargo run --example burst
@@ -40,14 +40,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_secs(3),
     )?;
     let files = cam.capture(&CaptureOptions::default().with_hold(Duration::from_secs(1)));
-    // Put the drive mode back whatever happened.
-    cam.set_property_and_wait(
+    // Put the drive mode back whatever happened, but report a capture
+    // error ahead of a restore error.
+    let restored = cam.set_property_and_wait(
         PropCode::STILL_CAPTURE_MODE,
         original,
         Duration::from_secs(3),
-    )?;
+    );
+    let files = files?;
+    restored?;
 
-    for file in files? {
+    for file in files {
         std::fs::write(&file.info.filename, &file.data)?;
         println!("saved {} ({} bytes)", file.info.filename, file.data.len());
     }

@@ -12,11 +12,9 @@ labels: camera-report
 
 ### Validation report
 
-<!-- Paste the output of `sony-camera-ptp validate` here. It contains no serial number. -->
+<!-- Paste the output of `sony-camera-ptp validate` here, as is (it is
+     Markdown, so GitHub renders the table). It contains no serial number. -->
 
-```text
-
-```
 
 ### Notes
 

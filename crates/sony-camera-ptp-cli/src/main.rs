@@ -185,7 +185,7 @@ enum Cmd {
         #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(1..))]
         frames: u32,
         /// Save the test picture here (it is discarded otherwise).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_capture")]
         out: Option<PathBuf>,
         /// Also write the report to this file.
         #[arg(long)]

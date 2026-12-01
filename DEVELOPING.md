@@ -106,7 +106,7 @@ CI (`.github/workflows/ci.yml`) runs all of these except the hardware check, on 
 cargo test --workspace --all-features
 cargo clippy --workspace --all-features --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
-cargo +1.85 build -p sony-camera-ptp --all-features
+cargo +1.85 build --workspace --all-features --all-targets
 cargo build -p sony-camera-ptp --no-default-features
 ```
 
