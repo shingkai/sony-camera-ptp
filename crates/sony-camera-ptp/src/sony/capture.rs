@@ -358,10 +358,6 @@ impl<T: PtpTransport> SonyCamera<T> {
         if self.quirks.placeholder_settings_after_connect {
             self.wait_settings_ready(opts.ready_timeout)?;
         }
-        // A focus lock left by an earlier shot would read as "focused" right
-        // after S1, ending the focus wait before the camera has focused;
-        // the release then comes too early and no shot is taken.
-        self.release_focus_lock()?;
         if let Some(d) = self.save_destination() {
             if !d.includes_host() {
                 return Err(Error::InvalidArgument(
@@ -370,8 +366,8 @@ impl<T: PtpTransport> SonyCamera<T> {
             }
         }
         match self.shooting_file_info() {
-            Some(ShootingFileInfo::None) | None => Ok(()),
-            Some(s) if !opts.pre_drain => Err(Error::ShotsWaiting { count: s.count() }),
+            Some(ShootingFileInfo::None) | None => {}
+            Some(s) if !opts.pre_drain => return Err(Error::ShotsWaiting { count: s.count() }),
             Some(_) => {
                 let first = out.len();
                 let r = self.drain_into(opts, out);
@@ -384,9 +380,13 @@ impl<T: PtpTransport> SonyCamera<T> {
                         hint: "shots already in camera memory didn't clear",
                     });
                 }
-                Ok(())
             }
         }
+        // Last, so a capture refused above never touches the shutter: a
+        // focus lock left by an earlier shot would read as "focused" right
+        // after S1, ending the focus wait before the camera has focused;
+        // the release then comes too early and no shot is taken.
+        self.release_focus_lock()
     }
 
     /// After the release: poll until a shot is ready (or the deadline),

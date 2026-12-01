@@ -47,10 +47,10 @@ pub struct ConnectOptions {
     /// Delay between those attempts.
     pub ext_info_retry_delay: Duration,
     /// v3: after connecting, set Position Key Setting (`0xD25A`) to "PC
-    /// Remote setting priority", as Sony's examples do. Otherwise, on
-    /// bodies with physical dials, host writes to the mode, drive and focus
-    /// properties are ignored. The camera resets it when the session
-    /// closes.
+    /// Remote setting priority", as Sony's examples do, and re-read the
+    /// properties. Otherwise, on bodies with physical dials, host writes to
+    /// the mode, drive and focus properties are ignored. The camera resets
+    /// it when the session closes.
     pub host_priority: bool,
 }
 
@@ -191,33 +191,22 @@ impl<T: PtpTransport> SonyCamera<T> {
         // means it isn't ready yet: retry.
         let requested = self.opts.protocol.initiator_version();
         self.extended_codes = false;
-        let mut ext = self.get_ext_device_info(requested, false)?;
+        let (mut ext, vendor) = self.get_ext_device_info(requested, false)?;
         // v3: codes 0xE000-0xEFFF / 0xF000-0xFFFF exist only when the
         // camera's vendor code version is 3.10 or later, and only if the
         // host asks for them with the device-property-option flag, on
-        // this and every later SDIO operation.
+        // this and every later SDIO operation. The v3 reply carries the
+        // vendor code version in response parameter 1, so the handshake
+        // needs no extra operation; asking again with the flag is a repeat
+        // of the same step.
         self.vendor_code_version = None;
-        if ext.version.is_v3()
-            && self
-                .device_info
-                .supports_operation(OpCode::SDIO_GET_VENDOR_CODE_VERSION)
-        {
-            let r = self.transport.transaction(
-                &Command::new(OpCode::SDIO_GET_VENDOR_CODE_VERSION),
-                DataPhase::None,
-                &topts,
-            )?;
-            if r.is_ok() {
-                self.vendor_code_version = r.params().first().copied();
-            }
-            if self
-                .vendor_code_version
-                .is_some_and(|v| v >= EXTENDED_CODES_VERSION)
-            {
-                ext = self.get_ext_device_info(requested, true)?;
+        if ext.version.is_v3() {
+            self.vendor_code_version = vendor;
+            if vendor.is_some_and(|v| v >= EXTENDED_CODES_VERSION) {
+                ext = self.get_ext_device_info(requested, true)?.0;
                 self.extended_codes = true;
             }
-            tracing::info!(vendor_code_version = ?self.vendor_code_version, extended = self.extended_codes, "v3 vendor code version");
+            tracing::info!(vendor_code_version = ?vendor, extended = self.extended_codes, "v3 vendor code version");
         }
         if let ProtocolVersion::Unknown(v) = ext.version {
             tracing::warn!(
@@ -236,7 +225,22 @@ impl<T: PtpTransport> SonyCamera<T> {
             && self.props.get(PropCode::POSITION_KEY_SETTING).is_some()
         {
             let r = self.set_property_raw(PropCode::POSITION_KEY_SETTING, 1)?;
-            if !r.is_ok() {
+            if r.is_ok() {
+                // Dial-governed properties change with it: re-read so the
+                // snapshot doesn't show the camera-priority state.
+                self.wait_for_value(
+                    PropCode::POSITION_KEY_SETTING,
+                    Duration::from_secs(1),
+                    |v| v == Some(1),
+                )
+                .or_else(|e| match e {
+                    Error::SetNotApplied { .. } => {
+                        tracing::warn!("PC Remote priority didn't show in the properties");
+                        Ok(())
+                    }
+                    e => Err(e),
+                })?;
+            } else {
                 tracing::warn!(code = %r.code(), "setting PC Remote priority was refused");
             }
         }
@@ -245,8 +249,13 @@ impl<T: PtpTransport> SonyCamera<T> {
     }
 
     /// `SDIO_GetExtDeviceInfo`, retried while the reply is empty (the
-    /// camera isn't ready yet).
-    fn get_ext_device_info(&mut self, requested: u16, extended: bool) -> Result<ExtDeviceInfo> {
+    /// camera isn't ready yet). Also returns response parameter 1, the
+    /// vendor code version on v3.
+    fn get_ext_device_info(
+        &mut self,
+        requested: u16,
+        extended: bool,
+    ) -> Result<(ExtDeviceInfo, Option<u32>)> {
         let topts = self.opts.transaction.clone();
         let mut params = vec![u32::from(requested)];
         if extended {
@@ -254,7 +263,8 @@ impl<T: PtpTransport> SonyCamera<T> {
         }
         for attempt in 0..self.opts.ext_info_attempts.max(1) {
             let mut buf = Vec::new();
-            self.transport
+            let r = self
+                .transport
                 .transaction(
                     &Command::new(OpCode::SDIO_GET_EXT_DEVICE_INFO).with_params(&params)?,
                     DataPhase::In(&mut buf),
@@ -262,7 +272,7 @@ impl<T: PtpTransport> SonyCamera<T> {
                 )?
                 .ok_or_error(OpCode::SDIO_GET_EXT_DEVICE_INFO)?;
             if !buf.is_empty() {
-                return ExtDeviceInfo::parse(&buf);
+                return Ok((ExtDeviceInfo::parse(&buf)?, r.params().first().copied()));
             }
             tracing::debug!(attempt, "empty SDIO_GetExtDeviceInfo reply; retrying");
             std::thread::sleep(self.opts.ext_info_retry_delay);
@@ -361,11 +371,7 @@ impl<T: PtpTransport> SonyCamera<T> {
     /// and be allowed by its form.
     pub fn set_property_value(&mut self, code: PropCode, value: &PtpValue) -> Result<()> {
         let desc = self.props.require(code)?;
-        let type_ok = match (desc.data_type, value) {
-            (crate::ptp::DataType::Str, PtpValue::Str(_)) => true,
-            (t, v) => v.as_i128().and_then(|i| t.value_from_i128(i)).as_ref() == Some(v),
-        };
-        if !type_ok {
+        if !value_matches(desc.data_type, value) {
             return Err(Error::InvalidArgument(
                 "value doesn't match the property's data type",
             ));
@@ -592,6 +598,42 @@ pub(crate) fn poll_wait(end: Instant) -> Duration {
         .min(Duration::from_millis(100))
 }
 
+/// Whether `v` is a value of data type `t` (variant for variant; arrays
+/// element by element).
+fn value_matches(t: crate::ptp::DataType, v: &PtpValue) -> bool {
+    use crate::ptp::{DataType as D, ScalarType as S};
+    let scalar = |s: S, v: &PtpValue| {
+        matches!(
+            (s, v),
+            (S::I8, PtpValue::I8(_))
+                | (S::U8, PtpValue::U8(_))
+                | (S::I16, PtpValue::I16(_))
+                | (S::U16, PtpValue::U16(_))
+                | (S::I32, PtpValue::I32(_))
+                | (S::U32, PtpValue::U32(_))
+                | (S::I64, PtpValue::I64(_))
+                | (S::U64, PtpValue::U64(_))
+                | (S::I128, PtpValue::I128(_))
+                | (S::U128, PtpValue::U128(_))
+        )
+    };
+    match (t, v) {
+        (D::Str, PtpValue::Str(_)) => true,
+        (D::Array(s), PtpValue::Array(items)) => items.iter().all(|x| scalar(s, x)),
+        (D::I8, _) => scalar(S::I8, v),
+        (D::U8, _) => scalar(S::U8, v),
+        (D::I16, _) => scalar(S::I16, v),
+        (D::U16, _) => scalar(S::U16, v),
+        (D::I32, _) => scalar(S::I32, v),
+        (D::U32, _) => scalar(S::U32, v),
+        (D::I64, _) => scalar(S::I64, v),
+        (D::U64, _) => scalar(S::U64, v),
+        (D::I128, _) => scalar(S::I128, v),
+        (D::U128, _) => scalar(S::U128, v),
+        _ => false,
+    }
+}
+
 /// `PtpValue` helpers used for writes.
 trait ValueFromI128 {
     fn value_from_i128(self, v: i128) -> Option<PtpValue>;
@@ -613,5 +655,27 @@ impl ValueFromI128 for crate::ptp::DataType {
             D::U128 => PtpValue::U128(v.try_into().ok()?),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ptp::{DataType, ScalarType};
+
+    #[test]
+    fn value_types_match_variant_for_variant() {
+        assert!(value_matches(DataType::U16, &PtpValue::U16(2)));
+        assert!(!value_matches(DataType::U16, &PtpValue::U32(2)));
+        assert!(value_matches(DataType::U128, &PtpValue::U128(u128::MAX)));
+        assert!(value_matches(DataType::Str, &PtpValue::Str("Ann".into())));
+        assert!(value_matches(
+            DataType::Array(ScalarType::U16),
+            &PtpValue::Array(vec![PtpValue::U16(1), PtpValue::U16(2)])
+        ));
+        assert!(!value_matches(
+            DataType::Array(ScalarType::U16),
+            &PtpValue::Array(vec![PtpValue::U8(1)])
+        ));
     }
 }
