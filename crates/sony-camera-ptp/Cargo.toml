@@ -1,0 +1,31 @@
+[package]
+name = "sony-camera-ptp"
+description = "Pure-Rust control of Sony cameras over PTP (Sony Camera Control PTP 2 and 3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false # until the first release
+
+[features]
+default = ["usb"]
+## USB transport via nusb.
+usb = ["dep:nusb"]
+## Serde support for datasets and values.
+serde = ["dep:serde"]
+## RecordingTransport / ReplayTransport, redaction and JSONL trace I/O.
+trace = ["serde", "dep:serde_json"]
+
+[dependencies]
+thiserror = "2"
+tracing = "0.1"
+nusb = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+proptest = "1"
+
+[[test]]
+name = "replay"
+required-features = ["trace"]
