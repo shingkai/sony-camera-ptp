@@ -1,6 +1,6 @@
 # Live-view scripts
 
-`sony-camera-ptp live-view` writes the camera's live view to stdout as a raw MJPEG stream (JPEG frames back to back, up to about 30 per second). These scripts pipe it into other programs. Each one passes extra arguments on to `live-view` (for example `--fps 10` or `--device 2:1`), and uses the `sony-camera-ptp` on your `PATH` unless `SONY_CAMERA_PTP` names another binary.
+`sony-camera-ptp live-view` writes the camera's live view to stdout as a raw MJPEG stream (JPEG frames back to back, up to about 30 per second). These scripts pipe it into other programs. Each one passes extra arguments on to `live-view` (for example `--fps 10` or `--device 2:1`; `timelapse.sh` takes its rate and frame count from `FPS` and `FRAMES` instead), and uses the `sony-camera-ptp` on your `PATH` unless `SONY_CAMERA_PTP` names another binary.
 
 | Script | What it does | Needs |
 | :--- | :--- | :--- |

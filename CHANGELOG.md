@@ -11,17 +11,16 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 - `SonyCamera::wait_live_view_ready`: wait until Live View Status is enabled.
 - CLI help lists global options under their own heading.
 
-### Tested
-
-- macOS (15.5, Apple silicon) with the RX100 IV and a7 III: `validate` passes all checks on both, including capture (RAW+JPEG on the a7 III). Recovery after a killed client and unplug detection also tested on the RX100 IV.
-
 ### Fixed
 
 - `live_view_frame` waits up to 3 s for Live View Status to turn enabled instead of failing at once, so live view works right after connecting (the RX100 IV reports it disabled for about a second).
+- `live_view_frame` reports `Error::LiveViewUnavailable` when live view is turned off mid-stream (playback, a menu) instead of `AccessDenied` after retrying.
+- `live-view` skips frames with an empty image instead of writing a 0-byte file.
 - On macOS, unplugging the camera during a transfer now reports `Error::Disconnected` instead of `USB error: … unknown (error 0xe00002d8)`.
 
 ### Changed
 
+- macOS (15.5, Apple silicon) is now tested with the RX100 IV and a7 III: `validate` passes all checks on both, including capture (RAW+JPEG on the a7 III). Recovery after a killed client and unplug detection were also tested on the RX100 IV.
 - **Breaking (CLI):** `live-view` without `--out` now streams to stdout instead of failing; `--frames` defaults to unlimited instead of 1. Per-frame lines go to stderr.
 - The busy-interface error and the README now say to run `killall -9 ptpcamerad` on macOS; `ptpcamerad` ignores a plain `killall`. The README also mentions macOS's one-time prompt to allow a new USB accessory.
 

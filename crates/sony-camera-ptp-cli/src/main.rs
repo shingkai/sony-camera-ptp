@@ -562,7 +562,7 @@ fn live_view(
         eprintln!("streaming live view to stdout (Ctrl+C to stop)");
     }
     let interval = fps.map(|r| Duration::from_secs_f64(1.0 / r));
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = out.is_none().then(|| std::io::stdout().lock());
     let t0 = Instant::now();
     let mut count: u64 = 0;
     let mut failures = 0;
@@ -573,18 +573,20 @@ fn live_view(
         }
         if let Some(iv) = interval {
             let now = Instant::now();
-            if next_due > now {
+            // Retry a failed frame at once rather than a whole interval later.
+            if failures == 0 && next_due > now {
                 std::thread::sleep(next_due - now);
             }
-            // Pace from each request's start; after a slow frame, don't
-            // burst to catch up.
-            next_due = next_due.max(now) + iv;
+            // Pace from each request's start; after a slow frame or a retry,
+            // don't burst to catch up.
+            next_due = if failures == 0 {
+                next_due.max(now)
+            } else {
+                now
+            } + iv;
         }
         let f = match cam.live_view_frame() {
-            Ok(f) => {
-                failures = 0;
-                f
-            }
+            Ok(f) => f,
             // Permanent, or already waited for in `live_view_frame`.
             Err(e @ (Error::Disconnected | Error::LiveViewUnavailable { .. })) => {
                 break Err(e.into());
@@ -603,6 +605,16 @@ fn live_view(
                 continue;
             }
         };
+        // An empty image has nothing to save or stream: retry like a failure.
+        if f.jpeg.is_empty() {
+            failures += 1;
+            if failures >= LIVE_VIEW_MAX_FAILURES {
+                break Err("the camera sent empty live-view frames".into());
+            }
+            eprintln!("warning: empty live-view frame; retrying");
+            continue;
+        }
+        failures = 0;
         match out {
             Some(dir) => {
                 // Eight digits keep names in order for 38 days at 30 fps.
@@ -613,6 +625,7 @@ fn live_view(
                 eprintln!("{} ({} bytes)", p.display(), f.jpeg.len());
             }
             None => {
+                let stdout = stdout.as_mut().expect("stdout is locked when streaming");
                 let w = stdout.write_all(&f.jpeg).and_then(|()| stdout.flush());
                 match w {
                     Ok(()) => {}

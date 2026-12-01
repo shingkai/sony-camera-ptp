@@ -66,7 +66,7 @@ With more than one camera connected, the tool asks which one to use (or pass `--
 sony-camera-ptp live-view | ffplay -f mjpeg -use_wallclock_as_timestamps 1 -fflags nobuffer -
 ```
 
-`--fps RATE` slows it down (e.g. `--fps 1`), `--frames N` stops after N frames, and `--out DIR` saves JPEG files instead. [Example scripts](crates/sony-camera-ptp-cli/examples) preview it in ffplay or VLC, record it to MP4, send it to OBS (whose Virtual Camera makes it a webcam), make it a webcam on Linux with v4l2loopback, and make timelapses.
+`--fps RATE` slows it down (e.g. `--fps 1`), `--frames N` stops after N frames, and `--out DIR` saves JPEG files instead. [Example scripts](https://github.com/shingkai/sony-camera-ptp/tree/main/crates/sony-camera-ptp-cli/examples) preview it in ffplay or VLC, record it to MP4, send it to OBS (whose Virtual Camera makes it a webcam), make it a webcam on Linux with v4l2loopback, and make timelapses.
 
 ## Validate your camera
 
@@ -230,7 +230,7 @@ Global options: `--device BUS:ADDRESS` picks a camera; `--trace FILE --redact` r
 | :--- | :--- |
 | *camera is not in PC Remote mode* | Set **USB Connection** to **PC Remote** on the camera and reconnect |
 | *permission denied* | Add the udev rule above (Linux), then replug the camera |
-| *camera interface is busy* | Another program has the camera: close file managers, photo apps and `gphoto2` (on macOS, `ptpcamerad`) |
+| *camera interface is busy* | Another program has the camera: close file managers, photo apps and `gphoto2` (on macOS, run `killall -9 ptpcamerad`) |
 | *no shot: autofocus didn't find focus* | Point the camera at something with detail, or switch to manual focus |
 | *didn't change to the requested value* | The setting can't be changed in the camera's current mode (e.g. shutter speed in P), or the value is outside a limit set in the camera's menu |
 | *the camera saves to its card only* | Set **Still Image Save Destination** to include the PC |

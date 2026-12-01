@@ -124,7 +124,9 @@ impl<T: PtpTransport> SonyCamera<T> {
     }
 
     /// Get one live-view frame. Paces requests to at most 30 per second and
-    /// retries briefly while the camera has no frame ready. When Live View
+    /// retries for up to 3 s while the camera has no frame ready; if live
+    /// view turned off meanwhile, fails with
+    /// [`Error::LiveViewUnavailable`]. When Live View
     /// Status (from the last snapshot) isn't enabled, waits up to 3 s for
     /// it (see [`wait_live_view_ready`](Self::wait_live_view_ready)), then
     /// fails with [`Error::LiveViewUnavailable`].
@@ -165,6 +167,16 @@ impl<T: PtpTransport> SonyCamera<T> {
             }
             r.ok_or_error(OpCode::GET_OBJECT)?;
             return LiveViewFrame::parse(&buf, self.protocol_version().is_v3());
+        }
+        // No frame for the whole budget: live view may have been turned off
+        // since the last snapshot (playback, a menu). Say so if it was.
+        self.refresh_properties()?;
+        if let Some(raw) = self
+            .props
+            .current(PropCode::LIVE_VIEW_STATUS)
+            .filter(|&v| LiveViewStatus::from_raw(v as u8) != LiveViewStatus::Enabled)
+        {
+            return Err(Error::LiveViewUnavailable { status: raw as u8 });
         }
         Err(Error::Response {
             op: OpCode::GET_OBJECT,
