@@ -216,13 +216,17 @@ fn recover_if_needed(cam: &mut Cam) {
 }
 
 fn live_view(cam: &mut Cam, frames: u32) -> Result<Outcome, BoxErr> {
-    cam.refresh_properties()?;
-    match cam.live_view_status() {
-        Some(LiveViewStatus::Enabled) => {}
-        Some(LiveViewStatus::NotSupported) => {
-            return Ok(Outcome::Skip("the camera doesn't support live view".into()));
+    match cam.wait_live_view_ready(Duration::from_secs(3)) {
+        Ok(()) => {}
+        Err(Error::LiveViewUnavailable { .. }) => {
+            return Ok(match cam.live_view_status() {
+                Some(LiveViewStatus::NotSupported) => {
+                    Outcome::Skip("the camera doesn't support live view".into())
+                }
+                other => Outcome::Fail(format!("Live View Status is {other:?}")),
+            });
         }
-        other => return Ok(Outcome::Fail(format!("Live View Status is {other:?}"))),
+        Err(e) => return Err(e.into()),
     }
     let t0 = Instant::now();
     let mut bytes = 0usize;

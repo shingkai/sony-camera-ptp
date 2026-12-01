@@ -24,6 +24,10 @@ const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// Right after a shot, while the camera shows its review image, frames
 /// stop for a second or more (RX100 IV).
 const NOT_READY_BUDGET: Duration = Duration::from_secs(3);
+/// How long `live_view_frame` waits for Live View Status to turn enabled.
+/// Right after connecting, some bodies report it disabled for up to ~2 s
+/// (RX100 IV, while its settings are still placeholders).
+const STATUS_WAIT: Duration = Duration::from_secs(3);
 
 /// One live-view frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,21 +100,37 @@ impl<T: PtpTransport> SonyCamera<T> {
             .map(|v| LiveViewStatus::from_raw(v as u8))
     }
 
-    /// Get one live-view frame. Paces requests to at most 30 per second and
-    /// retries briefly while the camera has no frame ready. Fails with
-    /// [`Error::LiveViewUnavailable`] when Live View Status (from the last
-    /// snapshot; call `refresh_properties` to update) isn't enabled.
-    pub fn live_view_frame(&mut self) -> Result<LiveViewFrame> {
-        match self.live_view_status() {
-            Some(LiveViewStatus::Enabled) => {}
-            other => {
-                let status = self
-                    .props
-                    .current(PropCode::LIVE_VIEW_STATUS)
-                    .map_or(0xFF, |v| v as u8);
-                tracing::debug!(?other, "live view not enabled");
-                return Err(Error::LiveViewUnavailable { status });
+    /// Poll until Live View Status is enabled, or fail with
+    /// [`Error::LiveViewUnavailable`] after `timeout`. Re-reads the
+    /// properties first, so a stale snapshot doesn't cost a wait. Fails at
+    /// once when the camera reports live view as not supported.
+    pub fn wait_live_view_ready(&mut self, timeout: Duration) -> Result<()> {
+        let end = Instant::now() + timeout;
+        self.refresh_properties()?;
+        loop {
+            match self.live_view_status() {
+                Some(LiveViewStatus::Enabled) => return Ok(()),
+                Some(LiveViewStatus::NotSupported) => break,
+                _ if Instant::now() >= end => break,
+                other => tracing::debug!(?other, "waiting for live view"),
             }
+            self.wait_event_then_refresh(super::poll_wait(end))?;
+        }
+        let status = self
+            .props
+            .current(PropCode::LIVE_VIEW_STATUS)
+            .map_or(0xFF, |v| v as u8);
+        Err(Error::LiveViewUnavailable { status })
+    }
+
+    /// Get one live-view frame. Paces requests to at most 30 per second and
+    /// retries briefly while the camera has no frame ready. When Live View
+    /// Status (from the last snapshot) isn't enabled, waits up to 3 s for
+    /// it (see [`wait_live_view_ready`](Self::wait_live_view_ready)), then
+    /// fails with [`Error::LiveViewUnavailable`].
+    pub fn live_view_frame(&mut self) -> Result<LiveViewFrame> {
+        if self.live_view_status() != Some(LiveViewStatus::Enabled) {
+            self.wait_live_view_ready(STATUS_WAIT)?;
         }
         let topts = self.opts.transaction.clone();
         if !self.live_view_info_read {

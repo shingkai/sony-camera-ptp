@@ -10,6 +10,7 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ### Fixed
 
+- `live_view_frame` waits up to 3 s for Live View Status to turn enabled instead of failing at once, so live view works right after connecting (the RX100 IV reports it disabled for about a second).
 - On macOS, unplugging the camera during a transfer now reports `Error::Disconnected` instead of `USB error: … unknown (error 0xe00002d8)`.
 
 ### Changed

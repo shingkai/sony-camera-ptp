@@ -85,6 +85,7 @@ Found on the RX100 IV and a7 III. All are handled in the library.
 - **With AF-S in focus priority, an immediate S1/S2 release takes no shot** (a7 III). `capture` waits for focus.
 - **Settings read as placeholders for up to ~2 s after the camera appears** (RX100 IV). `capture` waits for real values (`Quirks::placeholder_settings_after_connect`).
 - **Live view stops while the camera shows its review image** after a shot. `live_view_frame` retries for up to 3 s.
+- **Live View Status reads disabled for up to ~1 s after the camera appears** (RX100 IV, with the placeholder settings). `live_view_frame` waits up to 3 s for it to turn enabled (`wait_live_view_ready`).
 - **On Linux, an unplug during a transfer often fails with EPROTO**, not "no device": the host controller sees a transaction error before the hub reports the port change (likelier behind hubs). **On macOS it fails with `kIOReturnNotReady`** (`0xe00002d8`), which nusb reports as `Unknown`. In both cases the transport checks the control pipe and reports `Disconnected`.
 - **A killed client leaves the rest of a data phase queued**, and its session open. Connect drains the pipe and closes the stale session.
 - **A class DeviceReset ends the session.** Recovery redoes the full handshake.
