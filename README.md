@@ -140,6 +140,9 @@ The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); de
 
 Sony lists the models below as supporting PC Remote control (the Tested column is ours). They should work over USB; models with only a Network tick are controlled over a network, which this library doesn't support yet. Cameras from before 2020 use protocol version 2 (tested); 2020 and later use version 3 (implemented, not yet tested).
 
+<details>
+<summary>Sony's compatibility list</summary>
+
 | Model | Tested | PTP 3 | PTP 2 | USB | Network |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | ILCE-1M2 | | ✓ | ✓⁴ | ✓ | ✓ |
@@ -189,6 +192,8 @@ Sony lists the models below as supporting PC Remote control (the Tested column i
 | DSC-RX100M4 (not on Sony's list) | ✓ | | ✓ | ✓ | |
 
 ¹ No live view. ² No contents transfer mode. ⁴ Sony marks PTP 2 as deprecated on this body and may drop it by 2027.
+
+</details>
 
 ## Command-line reference
 
