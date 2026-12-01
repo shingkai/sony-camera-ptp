@@ -3,7 +3,7 @@
 use core::time::Duration;
 
 use super::SonyCamera;
-use super::property::ControlType;
+use super::property::{ControlType, PropertyForm};
 use super::values::FocusIndication;
 use crate::codes::{OpCode, PropCode};
 use crate::error::{Error, Result, UnsupportedReason};
@@ -289,24 +289,44 @@ impl<T: PtpTransport> SonyCamera<T> {
                 "the target value has no place in the step order (e.g. shutter speed \"--\")",
             ));
         }
-        self.set_by_steps(code, target, |v| exposure_order(code, v).unwrap_or(0.0), 64)
+        self.set_by_steps(
+            code,
+            target,
+            |v| exposure_order(code, v).unwrap_or(0.0),
+            128,
+        )
     }
 
     /// Bring a property to `target`: on v3 a direct write; on v2 by
-    /// stepping its control one notch at a time and re-reading, which
-    /// takes a fraction of a second per step. `order` maps a raw value to
-    /// a number that grows in the camera's step order (e.g. the exposure
-    /// time for shutter speed); the direction of a step is learned from
-    /// the first one. A first step with no effect is retried the other way
-    /// (the camera may be at the end of its range). Fails with
-    /// [`Error::SetNotApplied`] if the target is skipped over, a step has
-    /// no effect, or the target sits at the same place in the order as a
-    /// different current value.
+    /// stepping its notch control and re-reading.
+    ///
+    /// `position` maps a raw value to its approximate position in the
+    /// camera's step order, in notches (e.g. three per stop for shutter
+    /// speed in third stops). The first step is a single one, to learn which
+    /// way a step goes; one with no effect is retried the other way (the
+    /// camera may be at the end of its range). After that, each round sends
+    /// the estimated remaining number of steps, spaced so the camera can
+    /// take them, waits for the value to settle and corrects from where it
+    /// landed. Batches aim a few notches short; the last notches, and every
+    /// step after an overshoot, go one at a time.
+    /// The estimate uses the property's enum list when it has both values,
+    /// `position` otherwise.
+    ///
+    /// The camera takes 0.5-0.8 s to apply a step, drops steps that come
+    /// too close together (how close depends on the body; the spacing
+    /// adapts and is kept for later calls), and ignores a step's size (any
+    /// positive value is one notch). Hence the rounds.
+    ///
+    /// Fails with [`Error::SetNotApplied`] if a round has no effect, the
+    /// camera steps around the target (it comes back to a value it already
+    /// passed, e.g. because a range limit set on the body excludes the
+    /// target), the target sits at the same position as a different current
+    /// value, or `max_steps` steps didn't get there.
     pub fn set_by_steps(
         &mut self,
         code: PropCode,
         target: i128,
-        order: impl Fn(i128) -> f64,
+        position: impl Fn(i128) -> f64,
         max_steps: u32,
     ) -> Result<()> {
         if self.protocol_version().is_v3() {
@@ -321,71 +341,208 @@ impl<T: PtpTransport> SonyCamera<T> {
                 .get(code)
                 .map_or_else(|| "missing".into(), |d| d.current.to_string()),
         };
-        let goal = order(target);
-        let mut sign: i16 = 1; // +1 step moves the order up, until shown otherwise
+        let goal = position(target);
+        let mut sign: i16 = 1; // +1 step moves the position up, until shown otherwise
         let mut learned = false;
-        for _ in 0..max_steps {
+        let mut sent = 0u32;
+        // Once a round crosses the target, the estimate can't be trusted
+        // (enum lists can hold values the camera never steps to): finish
+        // with single steps, which always converge.
+        let mut single = false;
+        let mut last_up: Option<bool> = None;
+        // Values seen at the start of a round: seeing one again means the
+        // camera skips the target (e.g. a range limit set on the body).
+        let mut seen = std::collections::HashSet::new();
+        let mut idle_rounds = 0;
+        loop {
             let Some(now) = self.props.current(code) else {
                 return Err(Error::PropertyUnavailable { prop: code });
             };
             if now == target {
                 return Ok(());
             }
-            let here = order(now);
-            if here == goal {
-                // Same place in the order but a different value: stepping
-                // can't tell which way to go.
+            let here = position(now);
+            if here == goal || sent >= max_steps || !seen.insert(now) {
                 return Err(not_applied(self));
             }
             let want_up = goal > here;
-            self.step(code, if want_up { sign } else { -sign })?;
-            match self.wait_for_value(code, Duration::from_secs(2), |v| v != Some(now)) {
-                Ok(()) => {}
-                Err(Error::SetNotApplied { .. }) if !learned => {
+            if last_up.is_some_and(|u| u != want_up) {
+                single = true;
+            }
+            last_up = Some(want_up);
+            // Batches aim short of the target and the last notches go one
+            // at a time: estimates run high (enum lists hold values the
+            // camera never steps to), and stepping past either end of the
+            // range wraps around (below ISO AUTO to the top of the list).
+            let estimate = self.notch_distance(code, now, target, &position);
+            let n = if learned && !single && estimate > SINGLE_STEP_BELOW {
+                (estimate - BATCH_MARGIN)
+                    .clamp(1, MAX_BATCH)
+                    .min(max_steps - sent)
+            } else {
+                1
+            };
+            tracing::debug!(now, target, n, up = want_up, sign, learned, "stepping");
+            for i in 0..n {
+                if i > 0 {
+                    std::thread::sleep(self.step_spacing);
+                }
+                self.step(code, if want_up { sign } else { -sign })?;
+            }
+            sent += n;
+            // The camera may merge queued steps into one change, so what
+            // counts is how far the value moved, not how often it changed.
+            let moved = self.wait_settled(code, now, target, n, &position)?;
+            if n > 1 {
+                // Adapt the spacing to this camera: wider when steps were
+                // dropped (unless the round stopped at the target), slowly
+                // narrower when none were.
+                let reached = self.props.current(code) == Some(target);
+                self.step_spacing = if moved < n && !reached {
+                    self.step_spacing.mul_f32(1.5).min(MAX_STEP_SPACING)
+                } else if moved >= n {
+                    self.step_spacing.mul_f32(0.9).max(MIN_STEP_SPACING)
+                } else {
+                    self.step_spacing
+                };
+                tracing::debug!(
+                    sent = n,
+                    moved,
+                    spacing_ms = self.step_spacing.as_millis(),
+                    "round done"
+                );
+            }
+            if moved == 0 {
+                if !learned {
                     // Ignored: maybe the camera is at the end of its range
                     // in the direction this step went. Try the other way.
                     learned = true;
                     sign = -sign;
+                    seen.remove(&now);
                     continue;
                 }
-                Err(e) => return Err(e),
+                // One round may be lost to dropped steps; two in a row means
+                // the camera isn't taking them.
+                idle_rounds += 1;
+                if idle_rounds >= 2 {
+                    return Err(not_applied(self));
+                }
+                seen.remove(&now);
+                continue;
             }
-            let after = order(self.props.current(code).unwrap_or(now));
-            let moved_up = after > here;
+            idle_rounds = 0;
             if !learned {
                 learned = true;
+                let moved_up = position(self.props.current(code).unwrap_or(now)) > here;
                 if moved_up != want_up {
                     sign = -sign;
-                    continue;
                 }
             }
-            if (want_up && after > goal) || (!want_up && after < goal) {
-                return Err(not_applied(self));
+        }
+    }
+
+    /// Estimated number of notches between `from` and `to`: their distance
+    /// in the enum list sorted by position when the list has both,
+    /// otherwise the difference in position.
+    fn notch_distance(
+        &self,
+        code: PropCode,
+        from: i128,
+        to: i128,
+        position: &impl Fn(i128) -> f64,
+    ) -> u32 {
+        if let Some(PropertyForm::Enum { readable, .. }) = self.props.get(code).map(|d| &d.form) {
+            let mut values: Vec<i128> = readable.iter().filter_map(|v| v.as_i128()).collect();
+            values.sort_by(|a, b| position(*a).total_cmp(&position(*b)));
+            values.dedup();
+            if let (Some(i), Some(j)) = (
+                values.iter().position(|&v| v == from),
+                values.iter().position(|&v| v == to),
+            ) {
+                return i.abs_diff(j) as u32;
             }
         }
-        if self.props.current(code) == Some(target) {
-            Ok(())
-        } else {
-            Err(not_applied(self))
+        (position(to) - position(from)).abs().round() as u32
+    }
+
+    /// After `steps` steps away from `from`: wait for the value to change
+    /// (up to 2 s), then until it has moved `steps` notches, reached
+    /// `target`, or stopped changing (some steps were dropped). Returns how
+    /// many notches it moved (0 if it never changed).
+    fn wait_settled(
+        &mut self,
+        code: PropCode,
+        from: i128,
+        target: i128,
+        steps: u32,
+        position: &impl Fn(i128) -> f64,
+    ) -> Result<u32> {
+        let first = std::time::Instant::now() + Duration::from_secs(2);
+        let mut last = from;
+        let mut last_change: Option<std::time::Instant> = None;
+        loop {
+            let moved = if last == from {
+                0
+            } else {
+                self.notch_distance(code, from, last, position).max(1)
+            };
+            if moved >= steps || (moved > 0 && last == target) {
+                return Ok(moved);
+            }
+            let end = match last_change {
+                Some(t) => t + SETTLE_QUIET,
+                None => first,
+            };
+            if std::time::Instant::now() >= end {
+                return Ok(moved);
+            }
+            self.wait_event_then_refresh(super::poll_wait(end))?;
+            if let Some(now) = self.props.current(code) {
+                if now != last {
+                    last = now;
+                    last_change = Some(std::time::Instant::now());
+                }
+            }
         }
     }
 }
 
-/// The position of an exposure value in the camera's step order, for
-/// [`SonyCamera::set_exposure`]: f-number, exposure time, ISO (AUTO first)
-/// and compensation all grow with the order.
+/// Spacing between steps of one round: starts at the default and adapts
+/// per camera between the bounds (the a7 III takes steps 200 ms apart; the
+/// RX100 IV drops about half of them at that spacing).
+pub(super) const DEFAULT_STEP_SPACING: Duration = Duration::from_millis(200);
+const MIN_STEP_SPACING: Duration = Duration::from_millis(150);
+const MAX_STEP_SPACING: Duration = Duration::from_millis(600);
+/// Most steps sent in one round.
+const MAX_BATCH: u32 = 12;
+/// Within this many estimated notches of the target, step one at a time.
+const SINGLE_STEP_BELOW: u32 = 6;
+/// How far short of the estimate a batch aims.
+const BATCH_MARGIN: u32 = 4;
+/// A value unchanged this long after the last change has settled (the
+/// camera applies queued steps 0.5-0.8 s apart).
+const SETTLE_QUIET: Duration = Duration::from_millis(900);
+
+/// The approximate position of an exposure value in the camera's step
+/// order, in notches (third stops), for [`SonyCamera::set_exposure`]:
+/// f-number, exposure time and ISO on a log scale, compensation in EV/3.
+/// Bulb sits one notch past 30"; ISO AUTO below every ISO value; the Multi
+/// Frame NR bands above the normal one.
 pub fn exposure_order(code: PropCode, raw: i128) -> Option<f64> {
     use super::values::{Iso, ShutterSpeed};
     Some(match code {
-        PropCode::F_NUMBER => raw as f64,
-        PropCode::EXPOSURE_BIAS_COMPENSATION | PropCode::FLASH_COMPENSATION => raw as f64,
+        PropCode::F_NUMBER => 6.0 * (raw.max(1) as f64 / 100.0).log2(),
+        PropCode::EXPOSURE_BIAS_COMPENSATION | PropCode::FLASH_COMPENSATION => {
+            raw as f64 * 3.0 / 1000.0
+        }
         PropCode::SHUTTER_SPEED => match ShutterSpeed::from_raw(raw as u32) {
-            ShutterSpeed::Bulb => f64::MAX,
-            s => s.duration()?.as_secs_f64(),
+            ShutterSpeed::Bulb => 3.0 * 30f64.log2() + 1.0,
+            s => 3.0 * s.duration().filter(|d| !d.is_zero())?.as_secs_f64().log2(),
         },
         PropCode::ISO_SENSITIVITY => {
             let iso = Iso::from_raw(raw as u32);
-            f64::from(iso.mode) * 1e9 + iso.value.map_or(-1.0, f64::from)
+            f64::from(iso.mode) * 1000.0
+                + iso.value.map_or(0.0, |v| 3.0 * f64::from(v.max(1)).log2())
         }
         _ => return None,
     })
@@ -428,6 +585,28 @@ fn step_i8(steps: i16) -> Result<i8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposure_positions_are_in_third_stop_notches() {
+        let pos = |c, v| exposure_order(c, v).unwrap();
+        let notch = |c, a, b| (pos(c, b) - pos(c, a)).round() as i32;
+        // Shutter: 1/1000 -> 1/800 is one notch slower; BULB is one past 30".
+        assert_eq!(notch(PropCode::SHUTTER_SPEED, 0x0001_03E8, 0x0001_0320), 1);
+        assert_eq!(notch(PropCode::SHUTTER_SPEED, 0x012C_000A, 0), 1);
+        assert_eq!(notch(PropCode::SHUTTER_SPEED, 0x0001_0008, 0x000A_000A), 9);
+        // F-number: f/2.8 -> f/4 is three notches.
+        assert_eq!(notch(PropCode::F_NUMBER, 280, 400), 3);
+        // Compensation: 0 -> +1.0 EV is three notches.
+        assert_eq!(notch(PropCode::EXPOSURE_BIAS_COMPENSATION, 0, 1000), 3);
+        // ISO: 100 -> 200 is three notches; AUTO is below every value; the
+        // Multi Frame NR band is above the normal one.
+        assert_eq!(notch(PropCode::ISO_SENSITIVITY, 100, 200), 3);
+        assert!(pos(PropCode::ISO_SENSITIVITY, 0x00FF_FFFF) < pos(PropCode::ISO_SENSITIVITY, 25));
+        assert!(
+            pos(PropCode::ISO_SENSITIVITY, 0x0100_0064) > pos(PropCode::ISO_SENSITIVITY, 819_200)
+        );
+        assert_eq!(exposure_order(PropCode::SHUTTER_SPEED, 0xFFFF_FFFF), None);
+    }
 
     #[test]
     fn control_values_are_little_endian() {

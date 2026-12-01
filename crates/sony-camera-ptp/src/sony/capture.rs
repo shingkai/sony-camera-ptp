@@ -39,6 +39,10 @@ pub struct CaptureOptions {
     /// How long to wait for a processing shot to become ready while
     /// draining.
     pub processing_timeout: Duration,
+    /// How long to hold S2 after pressing it. With the drive mode set to a
+    /// continuous mode, the camera shoots a burst for this long; every shot
+    /// is downloaded. Zero (the default) releases at once.
+    pub hold: Duration,
 }
 
 impl Default for CaptureOptions {
@@ -51,6 +55,7 @@ impl Default for CaptureOptions {
             pre_drain: true,
             max_objects: 64,
             processing_timeout: Duration::from_secs(10),
+            hold: Duration::ZERO,
         }
     }
 }
@@ -74,6 +79,11 @@ impl CaptureOptions {
     /// Set the poll interval.
     pub fn with_poll_interval(mut self, t: Duration) -> Self {
         self.poll_interval = t;
+        self
+    }
+    /// Set how long S2 is held (a burst in continuous drive).
+    pub fn with_hold(mut self, t: Duration) -> Self {
+        self.hold = t;
         self
     }
     /// Set the most files one call downloads.
@@ -484,11 +494,17 @@ impl<T: PtpTransport> SonyCamera<T> {
                     }
                 }
             }
-            self.shutter_full(super::ButtonState::Down)
+            self.shutter_full(super::ButtonState::Down)?;
+            // Burst: keep S2 down, staying responsive to events.
+            let end = Instant::now() + opts.hold;
+            while Instant::now() < end {
+                self.drain_events(super::poll_wait(end))?;
+            }
+            Ok(())
         })();
         let released = self.release_shutter();
         r.and(released)?;
-        self.finish_capture(deadline, focus_failed, opts, out)
+        self.finish_capture(deadline + opts.hold, focus_failed, opts, out)
     }
 
     /// Bulb exposure of `duration` (the camera's shutter speed must be

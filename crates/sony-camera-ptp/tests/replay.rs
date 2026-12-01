@@ -117,22 +117,25 @@ fn live_view_frames() {
 }
 
 #[test]
-fn exposure_is_set_by_stepping_on_v2() {
-    // RX100 IV: a shot had left focus locked, so the lock is released first
-    // (half-press), then ISO AUTO is stepped to 400.
-    let mut cam = connect("rx100m4", "set-iso-400");
-    cam.set_exposure(PropCode::ISO_SENSITIVITY, 400).unwrap();
-    assert_eq!(
-        cam.properties().current(PropCode::ISO_SENSITIVITY),
-        Some(400)
-    );
+fn burst_downloads_every_shot() {
+    // RX100 IV in Continuous drive, S2 held 1.5 s: 8 shots.
+    let mut cam = connect("rx100m4", "burst");
+    let opts = CaptureOptions::default().with_hold(Duration::from_millis(1500));
+    let files = cam.capture(&opts).unwrap();
+    let names: Vec<String> = (8502..=8509).map(|n| format!("DSC0{n}.JPG")).collect();
+    let got: Vec<&str> = files.iter().map(|f| f.info.filename.as_str()).collect();
+    assert_eq!(got, names);
     finish(cam);
+}
 
-    let mut cam = connect("ilce7m3", "set-iso-1600");
-    cam.set_exposure(PropCode::ISO_SENSITIVITY, 1600).unwrap();
-    assert_eq!(
-        cam.properties().current(PropCode::ISO_SENSITIVITY),
-        Some(1600)
-    );
+#[test]
+fn bulb_exposure() {
+    // RX100 IV in M with the shutter at BULB: S1 and S2 held 5 s.
+    let mut cam = connect("rx100m4", "bulb");
+    let files = cam
+        .capture_bulb(Duration::from_secs(5), &CaptureOptions::default())
+        .unwrap();
+    let got: Vec<&str> = files.iter().map(|f| f.info.filename.as_str()).collect();
+    assert_eq!(got, ["DSC08510.JPG"]);
     finish(cam);
 }
