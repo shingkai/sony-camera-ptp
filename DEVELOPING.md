@@ -128,11 +128,8 @@ Replay tests make the same library calls as the CLI command that recorded the tr
 
 To add a fixture: record with `--redact`, check the serial is masked, copy it to `crates/sony-camera-ptp/tests/fixtures/<model>/`, and add a test in `tests/replay.rs` that makes the same library calls as the command that recorded it. Keep fixtures small (image data is elided, but replay allocates zeros of the recorded size).
 
-## Release checklist
+## Roadmap
 
-1. Everything under [Testing](#testing) passes; `sony-camera-ptp validate` passes on the test bodies.
-2. Bump `version` in the workspace `Cargo.toml` and the CLI's dependency on the library.
-3. Move the `Unreleased` entry in `CHANGELOG.md` to the new version and date.
-4. CI is green on `main`.
-5. `cargo publish --dry-run -p sony-camera-ptp`, then `cargo publish -p sony-camera-ptp`, then `cargo publish -p sony-camera-ptp-cli` (the CLI's dry run only works once the library version is on crates.io).
-6. Tag `vX.Y.Z` on the published commit, push the tag, and create a GitHub release from the changelog entry.
+1. **Validate protocol v3 on hardware.** The v3 paths (two enum lists, extended codes from vendor code version 3.10, PC Remote priority, direct exposure writes, string writes, v3 live-view focal frames) follow the PTP 3 reference but have only run against scripted tests. The goal: `validate` passing on a 2020-or-later body, redacted replay fixtures from it, and fixes for wherever the camera and the reference disagree.
+2. **Validate more cameras, through community reports.** Owners run `sony-camera-ptp validate` and share the report through the camera report issue template, with a redacted trace when something fails. Each passing model gets a tick in the README's Tested column. Model-specific behaviour becomes a `Quirks` entry, and useful traces become replay fixtures.
+3. **Network (Wi-Fi) control.** A PTP/IP transport implementing `PtpTransport`, so the Sony layer works unchanged over a network. That includes discovering cameras and whatever pairing or authentication Sony's network connection needs, and it opens up the models Sony lists as network-only.

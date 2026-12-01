@@ -9,7 +9,7 @@ Control Sony cameras from your computer over USB, in pure Rust: take pictures (s
 
 It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
 
-> **Version 0.1.** Tested on the Sony RX100 IV and a7 III. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
+> **Version 0.1.** Tested on the Sony RX100 IV and a7 III but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
 ## Quick start
 
@@ -138,64 +138,57 @@ The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); de
 
 ## Supported cameras
 
-**Tested:** Sony **RX100 IV** (DSC-RX100M4) and **a7 III** (ILCE-7M3).
+Sony lists the models below as supporting PC Remote control (the Tested column is ours). They should work over USB; models with only a Network tick are controlled over a network, which this library doesn't support yet. Cameras from before 2020 use protocol version 2 (tested); 2020 and later use version 3 (implemented, not yet tested).
 
-Sony lists the models below as supporting PC Remote control. They should work over USB; models with only a Network tick are controlled over a network, which this library doesn't support yet. Cameras from before 2020 use protocol version 2 (tested); 2020 and later use version 3 (implemented, not yet tested).
-
-<details>
-<summary>Sony's compatibility list</summary>
-
-| Model | PTP 3 | PTP 2 | USB | Network |
-| :--- | :---: | :---: | :---: | :---: |
-| ILCE-1M2 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-1 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-9M3 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-9M2 | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7RM6 | ✓ | | ✓ | ✓ |
-| ILCE-7RM5 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7RM4A | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7RM4 | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7M5 | ✓ | | ✓ | ✓ |
-| ILCE-7M4 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7SM3 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7RM3A | | ✓ | ✓ | |
-| **ILCE-7M3** (tested) | | ✓ | ✓ | ✓ |
-| ILCE-7M2 | | ✓ | ✓ | |
-| ILCE-7CM2 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7CR | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7C | ✓ | ✓ | ✓ | ✓ |
-| ILCE-6700 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-6600 | | ✓ | ✓ | |
-| ILCE-6400(A) | | ✓ | ✓ | |
-| ILCE-6100(A) | | ✓ | ✓ | |
-| ILX-LR1 | ✓ | ✓⁴ | ✓ | ✓ |
-| MPC-2610 | ✓¹² | | | ✓ |
-| ILME-FR7 | ✓² | | | ✓ |
-| ILME-FX6 | ✓¹² | | | ✓ |
-| ILME-FX3(A) | ✓ | ✓⁴ | ✓ | ✓ |
-| ILME-FX2 | ✓ | ✓⁴ | ✓ | ✓ |
-| ILME-FX30 | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E1 | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E10M2 | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E10 | ✓ | ✓ | ✓ | ✓ |
-| ZV-1M2 | ✓ | ✓ | ✓ | |
-| ZV-1F | ✓ | ✓ | ✓ | |
-| ZV-1(A) | ✓ | ✓ | ✓ | |
-| DSC-RX1RM3 | ✓ | | ✓ | ✓ |
-| DSC-RX0M2 | ✓ | ✓ | ✓ | |
-| DSC-RX100M7(A) | ✓ | ✓ | ✓ | |
-| DSC-RX100M5A | | ✓ | ✓ | |
-| DSC-RX10M4 | | ✓ | ✓ | |
-| DSC-HX99 | | ✓ | ✓ | |
-| PXW-Z300 / Z380 | ✓¹² | | | ✓ |
-| PXW-Z200 | ✓¹² | | | ✓ |
-| HXR-NX800 | ✓¹² | | | ✓ |
-| BRC-AM7 | ✓² | | | ✓ |
-| **DSC-RX100M4** (tested, not on Sony's list) | | ✓ | ✓ | |
+| Model | Tested | PTP 3 | PTP 2 | USB | Network |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| ILCE-1M2 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-1 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-9M3 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-9M2 | | ✓ | ✓ | ✓ | ✓ |
+| ILCE-7RM6 | | ✓ | | ✓ | ✓ |
+| ILCE-7RM5 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-7RM4A | | ✓ | ✓ | ✓ | ✓ |
+| ILCE-7RM4 | | ✓ | ✓ | ✓ | ✓ |
+| ILCE-7M5 | | ✓ | | ✓ | ✓ |
+| ILCE-7M4 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-7SM3 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-7RM3A | | | ✓ | ✓ | |
+| ILCE-7M3 | ✓ | | ✓ | ✓ | ✓ |
+| ILCE-7M2 | | | ✓ | ✓ | |
+| ILCE-7CM2 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-7CR | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-7C | | ✓ | ✓ | ✓ | ✓ |
+| ILCE-6700 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILCE-6600 | | | ✓ | ✓ | |
+| ILCE-6400(A) | | | ✓ | ✓ | |
+| ILCE-6100(A) | | | ✓ | ✓ | |
+| ILX-LR1 | | ✓ | ✓⁴ | ✓ | ✓ |
+| MPC-2610 | | ✓¹² | | | ✓ |
+| ILME-FR7 | | ✓² | | | ✓ |
+| ILME-FX6 | | ✓¹² | | | ✓ |
+| ILME-FX3(A) | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILME-FX2 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ILME-FX30 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ZV-E1 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ZV-E10M2 | | ✓ | ✓⁴ | ✓ | ✓ |
+| ZV-E10 | | ✓ | ✓ | ✓ | ✓ |
+| ZV-1M2 | | ✓ | ✓ | ✓ | |
+| ZV-1F | | ✓ | ✓ | ✓ | |
+| ZV-1(A) | | ✓ | ✓ | ✓ | |
+| DSC-RX1RM3 | | ✓ | | ✓ | ✓ |
+| DSC-RX0M2 | | ✓ | ✓ | ✓ | |
+| DSC-RX100M7(A) | | ✓ | ✓ | ✓ | |
+| DSC-RX100M5A | | | ✓ | ✓ | |
+| DSC-RX10M4 | | | ✓ | ✓ | |
+| DSC-HX99 | | | ✓ | ✓ | |
+| PXW-Z300 / Z380 | | ✓¹² | | | ✓ |
+| PXW-Z200 | | ✓¹² | | | ✓ |
+| HXR-NX800 | | ✓¹² | | | ✓ |
+| BRC-AM7 | | ✓² | | | ✓ |
+| DSC-RX100M4 (not on Sony's list) | ✓ | | ✓ | ✓ | |
 
 ¹ No live view. ² No contents transfer mode. ⁴ Sony marks PTP 2 as deprecated on this body and may drop it by 2027.
-
-</details>
 
 ## Command-line reference
 
