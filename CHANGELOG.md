@@ -4,6 +4,8 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 ### Added
 
 - `live-view` streams MJPEG to stdout by default, for ffplay, VLC, ffmpeg or OBS to read. `--fps RATE` limits the rate (decimals allowed, e.g. `0.2` for one frame every 5 s), `--frames N` stops after N frames, and `--out DIR` saves JPEG files as before. It refuses to stream to a terminal, ends quietly when the reader closes the pipe, and recovers from transient errors.
@@ -57,4 +59,6 @@ First release of the library (`sony-camera-ptp`) and the command-line tool (`son
 - Live-view frame rate can vary between about 1 and 30 fps over long sessions (camera-side, cause unknown).
 - Minimum supported Rust version: 1.85 for both crates.
 
+[Unreleased]: https://github.com/shingkai/sony-camera-ptp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/shingkai/sony-camera-ptp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/shingkai/sony-camera-ptp/releases/tag/v0.1.0

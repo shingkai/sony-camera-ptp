@@ -17,6 +17,6 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-sony-camera-ptp = { path = "../sony-camera-ptp", version = "0.1.0", features = ["usb", "trace"] }
+sony-camera-ptp = { path = "../sony-camera-ptp", version = "0.2.0", features = ["usb", "trace"] }
 clap = { version = "4", features = ["derive"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
