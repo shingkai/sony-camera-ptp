@@ -49,17 +49,19 @@ fn hex(b: &[u8]) -> String {
 }
 
 impl NusbIo {
-    /// Map a failed transfer. On Linux an unplug often fails the in-flight
-    /// transfer with `Fault` (EPROTO: the host controller sees a
-    /// transaction error before the hub reports the port change; more
-    /// likely behind hubs), not `Disconnected`. So a fault is followed by a
-    /// standard GET_STATUS on the control pipe: if that fails too, the
-    /// camera is gone.
+    /// Map a failed transfer. An unplug doesn't always fail the in-flight
+    /// transfer with `Disconnected`: on Linux it's often `Fault` (EPROTO:
+    /// the host controller sees a transaction error before the hub reports
+    /// the port change; more likely behind hubs), and on macOS the next
+    /// transfer fails with `kIOReturnNotReady`, which nusb reports as
+    /// `Unknown`. So either is followed by a standard GET_STATUS on the
+    /// control pipe: if that fails too, the camera is gone.
     fn transfer_err(&self, e: TransferError, ep: EndpointKind) -> Error {
-        if e == TransferError::Fault && !self.device_answers() {
+        if matches!(e, TransferError::Fault | TransferError::Unknown(_)) && !self.device_answers() {
             tracing::debug!(
                 ?ep,
-                "transfer fault and the control pipe is dead: disconnected"
+                error = %e,
+                "transfer failed and the control pipe is dead: disconnected"
             );
             return Error::Disconnected;
         }

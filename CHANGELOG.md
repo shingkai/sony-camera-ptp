@@ -2,6 +2,12 @@
 
 All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, minor releases may break the API).
 
+## [Unreleased]
+
+### Fixed
+
+- On macOS, unplugging the camera during a transfer now reports `Error::Disconnected` instead of `USB error: … unknown (error 0xe00002d8)`.
+
 ## [0.1.0] - 2026-12-01
 
 First release of the library (`sony-camera-ptp`) and the command-line tool (`sony-camera-ptp-cli`, installs the `sony-camera-ptp` command). Both are dual-licensed under MIT or Apache-2.0.
