@@ -2,6 +2,27 @@
 
 All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, minor releases may break the API).
 
+## [Unreleased]
+
+### Added
+
+- `live-view` streams MJPEG to stdout by default, for ffplay, VLC, ffmpeg or OBS to read. `--fps RATE` limits the rate (decimals allowed, e.g. `0.2` for one frame every 5 s), `--frames N` stops after N frames, and `--out DIR` saves JPEG files as before. It refuses to stream to a terminal, ends quietly when the reader closes the pipe, and recovers from transient errors.
+- Example scripts in `crates/sony-camera-ptp-cli/examples/`: preview in ffplay or VLC, record to MP4, send to OBS over UDP, a Linux webcam through v4l2loopback, and timelapses.
+- `SonyCamera::wait_live_view_ready`: wait until Live View Status is enabled.
+- CLI help lists global options under their own heading.
+
+### Fixed
+
+- `live_view_frame` waits up to 3 s for Live View Status to turn enabled instead of failing at once, so live view works right after connecting (the RX100 IV reports it disabled for about a second).
+- `live_view_frame` reports `Error::LiveViewUnavailable` when live view is turned off mid-stream (playback, a menu) instead of `AccessDenied` after retrying. A dataset with an empty image is retried as "no frame yet" instead of being returned (failing with `Error::NotReady` if no image comes within 3 s).
+- On macOS, unplugging the camera during a transfer now reports `Error::Disconnected` instead of `USB error: … unknown (error 0xe00002d8)`.
+
+### Changed
+
+- macOS (15.5, Apple silicon) is now tested with the RX100 IV and a7 III: `validate` passes all checks on both, including capture (RAW+JPEG on the a7 III). Recovery after a killed client and unplug detection were also tested on the RX100 IV.
+- **Breaking (CLI):** `live-view` without `--out` now streams to stdout instead of failing; `--frames` defaults to unlimited instead of 1. Per-frame lines go to stderr.
+- The busy-interface error and the README now say to run `killall -9 ptpcamerad` on macOS; `ptpcamerad` ignores a plain `killall`. The README also mentions macOS's one-time prompt to allow a new USB accessory.
+
 ## [0.1.0] - 2026-12-01
 
 First release of the library (`sony-camera-ptp`) and the command-line tool (`sony-camera-ptp-cli`, installs the `sony-camera-ptp` command). Both are dual-licensed under MIT or Apache-2.0.

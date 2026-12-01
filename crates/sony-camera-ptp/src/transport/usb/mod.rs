@@ -184,7 +184,7 @@ pub fn list_cameras() -> Result<Vec<CameraDevice>> {
 
 fn busy_hint() -> &'static str {
     if cfg!(target_os = "macos") {
-        "another process holds the camera (on macOS usually ptpcamerad: quit Image Capture/Photos or stop ptpcamerad, then retry)"
+        "another process holds the camera (on macOS usually ptpcamerad: quit Image Capture/Photos or run `killall -9 ptpcamerad`, then retry)"
     } else {
         "another process holds the camera (e.g. gphoto2, a gvfs volume monitor or a streaming service); stop it and retry"
     }

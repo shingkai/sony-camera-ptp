@@ -9,7 +9,7 @@ Control Sony cameras from your computer over USB, in pure Rust: take pictures (s
 
 It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
 
-> **Version 0.1.** Tested on the Sony RX100 IV and a7 III but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
+> **Version 0.1.** Tested on the Sony RX100 IV and a7 III, on Linux and macOS, but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
 ## Quick start
 
@@ -32,7 +32,7 @@ sudo udevadm control --reload-rules
 
 `TAG+="uaccess"` covers users logged in at the machine. Over SSH or on a headless machine (e.g. a Raspberry Pi), also add yourself to the `plugdev` group with `sudo usermod -aG plugdev $USER` and log in again. Then unplug and replug the camera. If a file manager or `gphoto2` grabs the camera when you plug it in, close it (the tool will say the camera is busy).
 
-**macOS** (not yet tested): the system's `ptpcamerad` claims cameras when they're plugged in. Quit Image Capture and Photos, or run `killall ptpcamerad`, before using the camera.
+**macOS:** the first time you plug in a camera, macOS asks whether to allow the accessory to connect; allow it. The system's `ptpcamerad` then claims the camera, and the tool says the camera is busy. Quit Image Capture and Photos, run `killall -9 ptpcamerad` (it ignores a plain `killall`), and retry. launchd restarts `ptpcamerad` within seconds, but it doesn't take back a camera that's already connected. Expect to do this again after plugging a camera in.
 
 **Windows** isn't supported yet.
 
@@ -57,6 +57,16 @@ sony-camera-ptp set 0xD21E 800 --exposure   # ISO 800
 ```
 
 With more than one camera connected, the tool asks which one to use (or pass `--device BUS:ADDRESS`, as shown by `discover`).
+
+## Stream live view
+
+`live-view` writes the camera's live view to stdout as an MJPEG stream (up to about 30 fps, at preview resolution) for a player or encoder to read:
+
+```sh
+sony-camera-ptp live-view | ffplay -f mjpeg -use_wallclock_as_timestamps 1 -fflags nobuffer -
+```
+
+`--fps RATE` slows it down (e.g. `--fps 1`), `--frames N` stops after N frames, and `--out DIR` saves JPEG files instead. [Example scripts](https://github.com/shingkai/sony-camera-ptp/tree/main/crates/sony-camera-ptp-cli/examples) preview it in ffplay or VLC, record it to MP4, send it to OBS (whose Virtual Camera makes it a webcam), make it a webcam on Linux with v4l2loopback, and make timelapses.
 
 ## Validate your camera
 
@@ -207,7 +217,7 @@ Run `sony-camera-ptp help <command>` for every option.
 | `get CODE` / `set CODE VALUE` | Read or write one property (`--exposure` for ISO, shutter, aperture, compensation) |
 | `capture --out DIR` | Take a picture and download it (`--hold-ms` for a burst, `--bulb SECONDS` for bulb) |
 | `drain --out DIR` | Download pictures already waiting in the camera |
-| `live-view --out DIR` | Save live-view frames |
+| `live-view` | Stream live view as MJPEG to stdout (`--out DIR` saves frames, `--fps`, `--frames`) |
 | `trigger` | Press the shutter without downloading |
 | `watch` | Print property changes as they happen |
 | `validate` | Check the camera against the library and print a report |
@@ -220,7 +230,7 @@ Global options: `--device BUS:ADDRESS` picks a camera; `--trace FILE --redact` r
 | :--- | :--- |
 | *camera is not in PC Remote mode* | Set **USB Connection** to **PC Remote** on the camera and reconnect |
 | *permission denied* | Add the udev rule above (Linux), then replug the camera |
-| *camera interface is busy* | Another program has the camera: close file managers, photo apps and `gphoto2` (on macOS, `ptpcamerad`) |
+| *camera interface is busy* | Another program has the camera: close file managers, photo apps and `gphoto2` (on macOS, run `killall -9 ptpcamerad`) |
 | *no shot: autofocus didn't find focus* | Point the camera at something with detail, or switch to manual focus |
 | *didn't change to the requested value* | The setting can't be changed in the camera's current mode (e.g. shutter speed in P), or the value is outside a limit set in the camera's menu |
 | *the camera saves to its card only* | Set **Still Image Save Destination** to include the PC |
