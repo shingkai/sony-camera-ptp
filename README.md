@@ -33,7 +33,7 @@ sudo udevadm control --reload-rules
 
 ### 3. Install the command-line tool
 
-With [Rust](https://rustup.rs) installed:
+With [Rust](https://rustup.rs) 1.85 or newer installed:
 
 ```sh
 cargo install sony-camera-ptp-cli
@@ -221,6 +221,10 @@ Global options: `--device BUS:ADDRESS` picks a camera; `--trace FILE --redact` r
 | *no shot: autofocus didn't find focus* | Point the camera at something with detail, or switch to manual focus |
 | *didn't change to the requested value* | The setting can't be changed in the camera's current mode (e.g. shutter speed in P), or the value is outside a limit set in the camera's menu |
 | *the camera saves to its card only* | Set **Still Image Save Destination** to include the PC |
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Developing
 

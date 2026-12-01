@@ -15,7 +15,9 @@ Where a camera and the documents disagree, the camera wins; the differences are 
 | `crates/sony-camera-ptp` | The library |
 | `crates/sony-camera-ptp-cli` | The `sony-camera-ptp` binary: a thin CLI over the library for control, recording traces and validating cameras |
 
-Rust edition 2024. The library's minimum supported Rust version is **1.85**; the CLI may need a newer one. Before 1.0, raising the MSRV is allowed in a minor release.
+Rust edition 2024. The minimum supported Rust version (MSRV) is **1.85** for both crates. Before 1.0, raising it is allowed in a minor release.
+
+1.85 is the floor in practice: edition 2024 needs it, and so do `nusb` 0.2.6+ (the USB backend) and `clap` 4.6 (the CLI). Lowering it would mean edition 2021, pinning `nusb` to 0.2.5 or older (1.79) and so missing later backend fixes, and replacing `Option::is_none_or` (1.82): at best 1.79 for the library, for a 2024-era compiler. Not worth it.
 
 Library features:
 
@@ -128,5 +130,6 @@ To add a fixture: record with `--redact`, check the serial is masked, copy it to
 
 1. Everything under [Testing](#testing) passes; `sony-camera-ptp validate` passes on the test bodies.
 2. Bump `version` in the workspace `Cargo.toml` and the CLI's dependency on the library.
-3. `cargo publish --dry-run -p sony-camera-ptp`, then publish the library before the CLI.
-4. Tag `vX.Y.Z`.
+3. Move the `Unreleased` entry in `CHANGELOG.md` to the new version and date.
+4. `cargo publish --dry-run -p sony-camera-ptp`, then publish the library before the CLI.
+5. Tag `vX.Y.Z`.
