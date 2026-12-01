@@ -12,11 +12,11 @@ A pure-Rust library for controlling Sony cameras over USB with PTP and Sony's Ca
 | Connect and protocol negotiation (asks for v3, falls back to what the camera speaks) | ✓ tested | from the reference |
 | Every property and control, with names, types, allowed values and enabled state | ✓ tested | from the reference (two enum lists per property) |
 | Property writes (`set_property`, `set_property_and_wait`) | ✓ tested | from the reference |
-| Exposure settings (F-number, shutter, ISO, exposure and flash compensation) | ✓ tested, by stepping | from the reference, direct writes |
+| Exposure settings (F-number, shutter, ISO, exposure and flash compensation) | ✓ tested, by batched stepping | from the reference, direct writes |
 | Shutter buttons (S1/S2), capture with autofocus | ✓ tested | from the reference |
-| Bulb capture | not yet tested | from the reference |
+| Bulb capture | ✓ tested | from the reference |
 | Downloading shots, including RAW+JPEG | ✓ tested | from the reference |
-| Burst download | not yet tested | from the reference |
+| Burst capture and download (`CaptureOptions::with_hold`) | ✓ tested | from the reference |
 | One-shot release (`RequestOneShooting` / `S1 & S2`) | ✓ tested | from the reference |
 | Live view (JPEG frames, up to 30 fps) | ✓ tested | from the reference, plus focal-frame data |
 | v3 extended codes (`0xE000`-`0xFFFF`, vendor code version 3.10+) and PC Remote priority (`0xD25A`) | n/a | from the reference |
@@ -102,6 +102,7 @@ Found while testing the RX100 IV and a7 III. These are handled in the library, a
 - **The PTP 2 reference shows two enum lists per property; v2 cameras send one.** Sony's v2 example code reads one list too. The two-list form is v3's.
 - **The get/set byte isn't reliable on v2.** Focus mode reads as get-only on the RX100 IV but accepts writes.
 - **v2 exposure stepping works without the controls being listed.** Neither body lists F-number, shutter, ISO or compensation as controls, but `SDIO_ControlDevice` with that code and a signed 8-bit step changes them.
+- **Stepping has its own rules.** The step's size is ignored (any positive value is one notch); a step takes 0.5–0.8 s to show; steps sent close together are sometimes dropped or merged (the RX100 IV drops about half its ISO steps at 200 ms spacing, but takes every shutter step); stepping past an end of the range wraps around (below ISO AUTO to the top of the list); enum lists can hold values the camera never steps to; and a range limit set on the body (e.g. minimum ISO) makes values unreachable. `set_exposure` sends batches with adaptive spacing, aims short, finishes one notch at a time, and gives up if the camera steps around the target. Long moves are about twice as fast as single steps (a7 III shutter 1/200 → BULB, ~39 notches: about 11 s instead of about 26 s).
 - **Focus stays locked after a shot, and exposure steps are ignored meanwhile.** It lasts until a half-press without a shot. The stale "focused" state would also end `capture`'s focus wait too early and lose the shot. `set_exposure` and `capture` release the lock first.
 - **Closing the session right after pressing the shutter can cancel the shot** while the camera is still focusing. Wait for the shot to start (`wait_for_shot_start`) before disconnecting.
 - **With AF-S in focus priority, releasing S1/S2 immediately takes no shot** (a7 III). `capture` holds until focus is found.

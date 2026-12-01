@@ -100,6 +100,7 @@ pub struct SonyCamera<T: PtpTransport> {
     last_live_view: Option<Instant>,
     vendor_code_version: Option<u32>,
     extended_codes: bool,
+    step_spacing: Duration,
 }
 
 /// Read `DeviceInfo` without opening a session (e.g. to tell PC Remote
@@ -162,6 +163,7 @@ impl<T: PtpTransport> SonyCamera<T> {
             last_live_view: None,
             vendor_code_version: None,
             extended_codes: false,
+            step_spacing: control::DEFAULT_STEP_SPACING,
         };
         cam.handshake()?;
         Ok(cam)

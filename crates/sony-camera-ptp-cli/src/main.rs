@@ -117,6 +117,12 @@ enum Cmd {
         /// Signed number of steps.
         #[arg(allow_hyphen_values = true)]
         steps: i16,
+        /// Send the step this many times (at least 1).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        repeat: u32,
+        /// Pause between repeated steps (ms).
+        #[arg(long, default_value_t = 0)]
+        interval_ms: u64,
     },
     /// Press and release a button control (or only press/release it).
     Button {
@@ -156,6 +162,9 @@ enum Cmd {
         /// Bulb exposure of this many seconds (set the shutter speed to BULB first).
         #[arg(long)]
         bulb: Option<f64>,
+        /// Hold the shutter this long (ms): a burst in continuous drive mode.
+        #[arg(long, default_value_t = 0, conflicts_with = "bulb")]
+        hold_ms: u64,
     },
     /// Download every shot waiting in camera memory.
     Drain {
@@ -257,10 +266,20 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
             )?;
             println!("response: {}", r.code());
         }
-        Cmd::Step { code, steps } => {
+        Cmd::Step {
+            code,
+            steps,
+            repeat,
+            interval_ms,
+        } => {
             let code = parse_code(code)?;
             let before = cam.properties().current(code);
-            cam.step(code, *steps)?;
+            for i in 0..*repeat {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(*interval_ms));
+                }
+                cam.step(code, *steps)?;
+            }
             // The new value shows after a fraction of a second.
             let end = Instant::now() + Duration::from_secs(2);
             let mut after = before;
@@ -304,10 +323,12 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
             timeout,
             no_pre_drain,
             bulb,
+            hold_ms,
         } => {
             let opts = CaptureOptions::default()
                 .with_timeout(timeout.map(Duration::from_secs))
-                .with_pre_drain(!no_pre_drain);
+                .with_pre_drain(!no_pre_drain)
+                .with_hold(Duration::from_millis(*hold_ms));
             let t0 = Instant::now();
             let files = match bulb {
                 Some(s) => cam.capture_bulb(
