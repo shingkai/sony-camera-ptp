@@ -206,7 +206,7 @@ enum Cmd {
     /// Stream live view as MJPEG, or save frames as JPEG files.
     #[command(long_about = LIVE_VIEW_ABOUT, after_long_help = LIVE_VIEW_EXAMPLES)]
     LiveView {
-        /// Save frames as numbered JPEG files (lv00000.jpg, ...) in this
+        /// Save frames as numbered JPEG files (lv00000000.jpg, ...) in this
         /// directory instead of streaming to stdout.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -252,13 +252,18 @@ fn parse_frames(s: &str) -> Result<u64, String> {
     }
 }
 
-/// `--fps`: a rate above 0, at most 30 (the camera's limit).
+/// Slowest `--fps`: one frame a day.
+const MIN_FPS: f64 = 1.0 / 86_400.0;
+
+/// `--fps`: at least one frame a day, at most 30 (the camera's limit).
 fn parse_fps(s: &str) -> Result<f64, String> {
     let v: f64 = s.parse().map_err(|_| format!("`{s}` isn't a number"))?;
-    if v > 0.0 && v <= 30.0 {
+    if (MIN_FPS..=30.0).contains(&v) {
         Ok(v)
     } else {
-        Err("must be above 0 and at most 30".into())
+        Err(format!(
+            "must be at least {MIN_FPS:.7} (one frame a day) and at most 30"
+        ))
     }
 }
 
@@ -580,7 +585,10 @@ fn live_view(
                 failures = 0;
                 f
             }
-            Err(Error::Disconnected) => break Err(Error::Disconnected.into()),
+            // Permanent, or already waited for in `live_view_frame`.
+            Err(e @ (Error::Disconnected | Error::LiveViewUnavailable { .. })) => {
+                break Err(e.into());
+            }
             Err(e) => {
                 failures += 1;
                 if failures >= LIVE_VIEW_MAX_FAILURES {
@@ -597,8 +605,11 @@ fn live_view(
         };
         match out {
             Some(dir) => {
-                let p = dir.join(format!("lv{count:05}.jpg"));
-                std::fs::write(&p, &f.jpeg)?;
+                // Eight digits keep names in order for 38 days at 30 fps.
+                let p = dir.join(format!("lv{count:08}.jpg"));
+                if let Err(e) = std::fs::write(&p, &f.jpeg) {
+                    break Err(format!("can't write {}: {e}", p.display()).into());
+                }
                 eprintln!("{} ({} bytes)", p.display(), f.jpeg.len());
             }
             None => {
@@ -918,4 +929,36 @@ fn save(dir: &Path, files: &[CapturedObject]) -> Result<(), BoxErr> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_frames_accepts_positive_whole_numbers() {
+        assert_eq!(parse_frames("1"), Ok(1));
+        assert_eq!(parse_frames("720"), Ok(720));
+        for bad in ["0", "-1", "1.5", "", "x"] {
+            assert!(parse_frames(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_fps_accepts_one_a_day_to_30() {
+        assert_eq!(parse_fps("30"), Ok(30.0));
+        assert_eq!(parse_fps("0.2"), Ok(0.2));
+        assert!(parse_fps("0.0000116").is_ok());
+        for bad in ["0", "-1", "30.1", "1e-20", "0.00001", "NaN", "inf", "x"] {
+            assert!(parse_fps(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_accepted_fps_gives_a_usable_interval() {
+        for r in [MIN_FPS, 0.2, 1.0, 30.0] {
+            let iv = Duration::try_from_secs_f64(1.0 / r).unwrap();
+            assert!(Instant::now().checked_add(iv).is_some());
+        }
+    }
 }
