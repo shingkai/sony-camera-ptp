@@ -100,6 +100,8 @@ Found on the RX100 IV and a7 III. All are handled in the library.
 
 ## Testing
 
+CI (`.github/workflows/ci.yml`) runs all of these except the hardware check, on Linux and macOS.
+
 ```text
 cargo test --workspace --all-features
 cargo clippy --workspace --all-features --all-targets
@@ -131,5 +133,6 @@ To add a fixture: record with `--redact`, check the serial is masked, copy it to
 1. Everything under [Testing](#testing) passes; `sony-camera-ptp validate` passes on the test bodies.
 2. Bump `version` in the workspace `Cargo.toml` and the CLI's dependency on the library.
 3. Move the `Unreleased` entry in `CHANGELOG.md` to the new version and date.
-4. `cargo publish --dry-run -p sony-camera-ptp`, then publish the library before the CLI.
-5. Tag `vX.Y.Z`.
+4. CI is green on `main`.
+5. `cargo publish --dry-run -p sony-camera-ptp`, then `cargo publish -p sony-camera-ptp`, then `cargo publish -p sony-camera-ptp-cli` (the CLI's dry run only works once the library version is on crates.io).
+6. Tag `vX.Y.Z` on the published commit, push the tag, and create a GitHub release from the changelog entry.

@@ -4,7 +4,7 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ## [0.1.0] - Unreleased
 
-First release of the library (`sony-camera-ptp`) and the command-line tool (`sony-camera-ptp-cli`, installs the `sony-camera-ptp` command).
+First release of the library (`sony-camera-ptp`) and the command-line tool (`sony-camera-ptp-cli`, installs the `sony-camera-ptp` command). Both are dual-licensed under MIT or Apache-2.0.
 
 ### Library
 
@@ -36,4 +36,4 @@ First release of the library (`sony-camera-ptp`) and the command-line tool (`son
 - Live-view frame rate can vary between about 1 and 30 fps over long sessions (camera-side, cause unknown).
 - Minimum supported Rust version: 1.85 for both crates.
 
-[0.1.0]: https://git.shingkai.me/shingkai/sony-camera-ptp/src/branch/main
+[0.1.0]: https://github.com/shingkai/sony-camera-ptp/releases/tag/v0.1.0

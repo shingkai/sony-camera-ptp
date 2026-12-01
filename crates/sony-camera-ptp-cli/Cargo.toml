@@ -6,8 +6,9 @@ edition.workspace = true
 rust-version.workspace = true # the CLI may raise this independently of the library
 license.workspace = true
 readme = "../../README.md"
+repository.workspace = true
 keywords.workspace = true
-categories.workspace = true
+categories = ["command-line-utilities", "multimedia::images", "hardware-support"]
 
 [[bin]]
 name = "sony-camera-ptp"

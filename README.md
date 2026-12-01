@@ -1,5 +1,10 @@
 # sony-camera-ptp
 
+[![crates.io](https://img.shields.io/crates/v/sony-camera-ptp.svg)](https://crates.io/crates/sony-camera-ptp)
+[![docs.rs](https://img.shields.io/docsrs/sony-camera-ptp)](https://docs.rs/sony-camera-ptp)
+[![CI](https://github.com/shingkai/sony-camera-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/shingkai/sony-camera-ptp/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 Control Sony cameras from your computer over USB, in pure Rust: take pictures (single, burst, bulb), download them, stream live view, and change settings like ISO, shutter speed and aperture.
 
 It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
@@ -93,7 +98,7 @@ Options:
 
 For the capture check, point the camera at something with detail (or use manual focus), or it may not be able to focus.
 
-**Please share your report**, especially for a camera that isn't listed as tested below, or if anything fails. Open an issue with the report. To include a full record of what was sent and received, add `--trace trace.jsonl --redact` (redaction removes serial numbers and image data):
+**Please share your report**, especially for a camera that isn't listed as tested below, or if anything fails. [Open a camera report](https://github.com/shingkai/sony-camera-ptp/issues/new?template=camera-report.md) with it. To include a full record of what was sent and received, add `--trace trace.jsonl --redact` (redaction removes serial numbers and image data):
 
 ```sh
 sony-camera-ptp --trace trace.jsonl --redact validate --report report.md
@@ -123,11 +128,11 @@ More examples, each runnable with `cargo run --example <name>` from this reposit
 
 | Example | What it does |
 | :--- | :--- |
-| [`info`](crates/sony-camera-ptp/examples/info.rs) | Print the camera's model, exposure settings and every property |
-| [`capture`](crates/sony-camera-ptp/examples/capture.rs) | Take a picture and save the files |
-| [`live_view`](crates/sony-camera-ptp/examples/live_view.rs) | Save 30 live-view frames |
-| [`set_exposure`](crates/sony-camera-ptp/examples/set_exposure.rs) | Set ISO, shutter speed and aperture |
-| [`burst`](crates/sony-camera-ptp/examples/burst.rs) | Shoot a one-second burst and save every shot |
+| [`info`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/info.rs) | Print the camera's model, exposure settings and every property |
+| [`capture`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/capture.rs) | Take a picture and save the files |
+| [`live_view`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/live_view.rs) | Save 30 live-view frames |
+| [`set_exposure`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/set_exposure.rs) | Set ISO, shutter speed and aperture |
+| [`burst`](https://github.com/shingkai/sony-camera-ptp/blob/main/crates/sony-camera-ptp/examples/burst.rs) | Shoot a one-second burst and save every shot |
 
 The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); decoding them is up to your application.
 
@@ -224,14 +229,21 @@ Global options: `--device BUS:ADDRESS` picks a camera; `--trace FILE --redact` r
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md).
+See [CHANGELOG.md](https://github.com/shingkai/sony-camera-ptp/blob/main/CHANGELOG.md).
 
 ## Developing
 
-How the library works, how Sony's protocol behaves in practice, where cameras differ from Sony's documentation, known limitations, and how to test: see **[DEVELOPING.md](DEVELOPING.md)**.
+How the library works, how Sony's protocol behaves in practice, where cameras differ from Sony's documentation, known limitations, and how to test: see **[DEVELOPING.md](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md)**.
 
 ## License
 
-[MIT](LICENSE).
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/shingkai/sony-camera-ptp/blob/main/LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](https://github.com/shingkai/sony-camera-ptp/blob/main/LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 This project is not affiliated with, endorsed by or supported by Sony. "Sony", "Alpha" and the camera model names are trademarks of their owners. Controlling a camera through third-party software is at your own risk.
