@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod validate;
+
 use sony_camera_ptp::codes::PropCode;
 use sony_camera_ptp::ptp::PtpValue;
 use sony_camera_ptp::sony::names::{control_name, event_name, property_name};
@@ -172,6 +174,23 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Run a suite of checks against a connected camera and print a report
+    /// (model, firmware and what failed; no serial number). Takes one
+    /// picture unless --no-capture; settings it changes are put back.
+    Validate {
+        /// Don't take a picture.
+        #[arg(long)]
+        no_capture: bool,
+        /// Live-view frames to read.
+        #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(1..))]
+        frames: u32,
+        /// Save the test picture here (it is discarded otherwise).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also write the report to this file.
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// Save live-view frames as JPEG files.
     LiveView {
         /// Directory for the frames.
@@ -215,9 +234,23 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
     if let Cmd::Discover { probe } = cli.cmd {
         return discover(cli, probe);
     }
-    let mut cam = connect(cli)?;
+    if let Cmd::Validate {
+        no_capture,
+        frames,
+        out,
+        report,
+    } = &cli.cmd
+    {
+        let opts = validate::Options {
+            capture: !no_capture,
+            frames: *frames,
+            out: out.clone(),
+        };
+        return validate::run(cli, &opts, report.as_deref());
+    }
+    let (mut cam, _) = connect(cli)?;
     match &cli.cmd {
-        Cmd::Discover { .. } => unreachable!(),
+        Cmd::Discover { .. } | Cmd::Validate { .. } => unreachable!(),
         Cmd::Info => print_info(&cam, cli.redact),
         Cmd::Props => print_props(cam.properties(), &cam),
         Cmd::Get { code } => {
@@ -449,18 +482,12 @@ fn open_writer(p: &Path) -> Result<Box<dyn Write + Send>, BoxErr> {
     Ok(Box::new(BufWriter::new(File::create(p)?)))
 }
 
-fn connect(cli: &Cli) -> Result<Cam, BoxErr> {
+fn connect(cli: &Cli) -> Result<(Cam, CameraDevice), BoxErr> {
     if cli.redact && cli.trace_wire.is_some() {
         eprintln!("warning: --redact doesn't apply to --trace-wire; don't share the wire trace.");
     }
-    let devs = list_cameras()?;
-    let dev = devs
-        .iter()
-        .filter(|d| matches_selector(d, &cli.device))
-        .find(|d| d.mode() == UsbMode::StillImage)
-        .or_else(|| devs.iter().find(|d| matches_selector(d, &cli.device)))
-        .ok_or(Error::NotFound)?;
-    let mut usb = UsbTransport::open(dev, UsbOptions::default())?;
+    let dev = select_device(cli)?;
+    let mut usb = UsbTransport::open(&dev, UsbOptions::default())?;
     if let Some(p) = &cli.trace_wire {
         usb.set_wire_trace(Some(open_writer(p)?));
     }
@@ -476,10 +503,65 @@ fn connect(cli: &Cli) -> Result<Cam, BoxErr> {
         Protocol::Auto => ProtocolRequest::PreferV3,
         Protocol::V2 => ProtocolRequest::V2,
     };
-    Ok(SonyCamera::connect(
-        transport,
-        ConnectOptions::default().with_protocol(protocol),
-    )?)
+    let cam = SonyCamera::connect(transport, ConnectOptions::default().with_protocol(protocol))?;
+    Ok((cam, dev))
+}
+
+/// The camera to use: the one `--device` names, the only one connected, or
+/// (with several and a terminal) the one the user picks.
+fn select_device(cli: &Cli) -> Result<CameraDevice, BoxErr> {
+    let devs: Vec<CameraDevice> = list_cameras()?
+        .into_iter()
+        .filter(|d| matches_selector(d, &cli.device))
+        .collect();
+    let usable: Vec<&CameraDevice> = devs
+        .iter()
+        .filter(|d| d.mode() == UsbMode::StillImage)
+        .collect();
+    let describe = |d: &CameraDevice| {
+        format!(
+            "{} (USB {}:{}, 054c:{:04x})",
+            d.label().or(d.product_string()).unwrap_or("Sony camera"),
+            d.bus_id(),
+            d.address(),
+            d.product_id()
+        )
+    };
+    match usable.as_slice() {
+        [] => match devs.first() {
+            // Only cameras in another USB mode: let open() explain.
+            Some(d) => Ok(d.clone()),
+            None => Err(Error::NotFound.into()),
+        },
+        [one] => Ok((*one).clone()),
+        many => {
+            use std::io::IsTerminal;
+            if !std::io::stdin().is_terminal() {
+                let list: Vec<String> = many.iter().map(|d| format!("  {}", describe(d))).collect();
+                return Err(format!(
+                    "{} cameras are connected; choose one with --device BUS:ADDRESS:\n{}",
+                    many.len(),
+                    list.join("\n")
+                )
+                .into());
+            }
+            eprintln!("{} cameras are connected:", many.len());
+            for (i, d) in many.iter().enumerate() {
+                eprintln!("  {}) {}", i + 1, describe(d));
+            }
+            loop {
+                eprint!("Which one? [1-{}] ", many.len());
+                let mut line = String::new();
+                if std::io::stdin().read_line(&mut line)? == 0 {
+                    return Err("no camera chosen".into());
+                }
+                match line.trim().parse::<usize>() {
+                    Ok(n) if (1..=many.len()).contains(&n) => return Ok(many[n - 1].clone()),
+                    _ => eprintln!("enter a number from 1 to {}", many.len()),
+                }
+            }
+        }
+    }
 }
 
 fn print_info(cam: &Cam, redact: bool) {

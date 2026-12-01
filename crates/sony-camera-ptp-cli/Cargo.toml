@@ -1,11 +1,13 @@
 [package]
 name = "sony-camera-ptp-cli"
-description = "Thin command-line tool for sony-camera-ptp: control, recording traces and testing"
+description = "Command-line tool for Sony cameras over USB: capture, live view, settings, and validating a camera against sony-camera-ptp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true # the CLI may raise this independently of the library
 license.workspace = true
-publish = false
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "sony-camera-ptp"
@@ -14,7 +16,6 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-sony-camera-ptp = { path = "../sony-camera-ptp", features = ["usb", "trace"] }
+sony-camera-ptp = { path = "../sony-camera-ptp", version = "0.1.0", features = ["usb", "trace"] }
 clap = { version = "4", features = ["derive"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-serde_json = "1"
