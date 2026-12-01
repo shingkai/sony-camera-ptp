@@ -473,7 +473,11 @@ impl<T: PtpTransport> SonyCamera<T> {
             .current(PropCode::FOCUS_MODE)
             .is_some_and(|m| !MANUAL_FOCUS_MODES.contains(&m))
             && self.props.get(PropCode::FOCUS_INDICATION).is_some();
-        let deadline = opts.timeout.unwrap_or_else(|| self.shot_deadline());
+        // The derived deadline allows for a burst's buffer to flush; an
+        // explicit timeout means what it says (from the release).
+        let deadline = opts
+            .timeout
+            .unwrap_or_else(|| self.shot_deadline() + opts.hold);
         let mut focus_failed = false;
         let r = (|| {
             self.shutter_half(super::ButtonState::Down)?;
@@ -504,7 +508,7 @@ impl<T: PtpTransport> SonyCamera<T> {
         })();
         let released = self.release_shutter();
         r.and(released)?;
-        self.finish_capture(deadline + opts.hold, focus_failed, opts, out)
+        self.finish_capture(deadline, focus_failed, opts, out)
     }
 
     /// Bulb exposure of `duration` (the camera's shutter speed must be

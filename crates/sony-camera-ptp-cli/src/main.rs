@@ -117,8 +117,8 @@ enum Cmd {
         /// Signed number of steps.
         #[arg(allow_hyphen_values = true)]
         steps: i16,
-        /// Send the step this many times.
-        #[arg(long, default_value_t = 1)]
+        /// Send the step this many times (at least 1).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
         repeat: u32,
         /// Pause between repeated steps (ms).
         #[arg(long, default_value_t = 0)]

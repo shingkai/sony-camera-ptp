@@ -277,3 +277,29 @@ fn starting_at_the_end_of_the_range_flips_direction() {
     cam.set_exposure(PropCode::ISO_SENSITIVITY, 200).unwrap();
     assert_eq!(iso(&cam), Some(200));
 }
+
+#[test]
+fn short_move_on_an_inverted_control() {
+    // 1-5 notch moves go one step at a time; after the learning step goes
+    // the wrong way, the next one passes back through the start value.
+    let (reachable, listed) = rx100_iso();
+    for target in [500, 640] {
+        let mut sim = SimCamera::new(&reachable, &listed, 400);
+        sim.inverted = true;
+        let mut cam = connect(sim);
+        cam.set_exposure(PropCode::ISO_SENSITIVITY, target).unwrap();
+        assert_eq!(iso(&cam), Some(target));
+    }
+}
+
+#[test]
+fn wrap_on_the_learning_step_is_recognised() {
+    // At ISO AUTO (the bottom) on an inverted control: the first step goes
+    // down, wraps to the top (12800) and looks like a move up.
+    let (reachable, listed) = rx100_iso();
+    let mut sim = SimCamera::new(&reachable, &listed, AUTO);
+    sim.inverted = true;
+    let mut cam = connect(sim);
+    cam.set_exposure(PropCode::ISO_SENSITIVITY, 400).unwrap();
+    assert_eq!(iso(&cam), Some(400));
+}

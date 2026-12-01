@@ -281,7 +281,7 @@ impl<T: PtpTransport> SonyCamera<T> {
     /// shutter speed, ISO) to `target`: a direct write on v3, stepping on v2
     /// (see [`set_by_steps`](Self::set_by_steps)).
     pub fn set_exposure(&mut self, code: PropCode, target: i128) -> Result<()> {
-        if exposure_order(code, 0x0001_0001).is_none() {
+        if !EXPOSURE_PROPERTIES.contains(&code) {
             return Err(Error::InvalidArgument("not an exposure property"));
         }
         if exposure_order(code, target).is_none() {
@@ -398,9 +398,11 @@ impl<T: PtpTransport> SonyCamera<T> {
                 // dropped (unless the round stopped at the target), slowly
                 // narrower when none were.
                 let reached = self.props.current(code) == Some(target);
+                // Only an exact match narrows it: an estimate that crosses
+                // values the camera never steps to overcounts what landed.
                 self.step_spacing = if moved < n && !reached {
                     self.step_spacing.mul_f32(1.5).min(MAX_STEP_SPACING)
-                } else if moved >= n {
+                } else if moved == n {
                     self.step_spacing.mul_f32(0.9).max(MIN_STEP_SPACING)
                 } else {
                     self.step_spacing
@@ -433,9 +435,19 @@ impl<T: PtpTransport> SonyCamera<T> {
             idle_rounds = 0;
             if !learned {
                 learned = true;
-                let moved_up = position(self.props.current(code).unwrap_or(now)) > here;
+                let after = self.props.current(code).unwrap_or(now);
+                let mut moved_up = position(after) > here;
+                // A step past an end of the range wraps around to the other
+                // end, so it really moved the other way. (A big jump alone
+                // isn't a wrap: from ISO AUTO the a7 III steps to the last
+                // manual ISO used.)
+                if self.wrapped(code, now, after, &position) {
+                    moved_up = !moved_up;
+                }
                 if moved_up != want_up {
                     sign = -sign;
+                    // The next step heads back through the start value.
+                    seen.remove(&now);
                 }
             }
         }
@@ -463,6 +475,36 @@ impl<T: PtpTransport> SonyCamera<T> {
             }
         }
         (position(to) - position(from)).abs().round() as u32
+    }
+
+    /// Whether a single step from `from` to `to` wrapped around: one is
+    /// near one end of the enum list (sorted by position) and the other
+    /// near the opposite end.
+    fn wrapped(
+        &self,
+        code: PropCode,
+        from: i128,
+        to: i128,
+        position: &impl Fn(i128) -> f64,
+    ) -> bool {
+        let Some(PropertyForm::Enum { readable, .. }) = self.props.get(code).map(|d| &d.form)
+        else {
+            return false;
+        };
+        let mut values: Vec<i128> = readable.iter().filter_map(|v| v.as_i128()).collect();
+        values.sort_by(|a, b| position(*a).total_cmp(&position(*b)));
+        values.dedup();
+        let last = values.len().saturating_sub(1);
+        let (Some(i), Some(j)) = (
+            values.iter().position(|&v| v == from),
+            values.iter().position(|&v| v == to),
+        ) else {
+            return false;
+        };
+        let near_bottom = |k: usize| k <= WRAP_EDGE;
+        let near_top = |k: usize| last - k <= WRAP_EDGE;
+        last > 2 * WRAP_EDGE + 1
+            && ((near_bottom(i) && near_top(j)) || (near_top(i) && near_bottom(j)))
     }
 
     /// After `steps` steps away from `from`: wait for the value to change
@@ -507,6 +549,9 @@ impl<T: PtpTransport> SonyCamera<T> {
     }
 }
 
+/// The properties [`SonyCamera::set_exposure`] handles.
+const EXPOSURE_PROPERTIES: [PropCode; 5] = V2_STEPPED;
+
 /// Spacing between steps of one round: starts at the default and adapts
 /// per camera between the bounds (the a7 III takes steps 200 ms apart; the
 /// RX100 IV drops about half of them at that spacing).
@@ -519,6 +564,9 @@ const MAX_BATCH: u32 = 12;
 const SINGLE_STEP_BELOW: u32 = 6;
 /// How far short of the estimate a batch aims.
 const BATCH_MARGIN: u32 = 4;
+/// How near (in list entries) an end of the range a value must be to count
+/// as being at that end, when telling a wrap-around from a normal step.
+const WRAP_EDGE: usize = 3;
 /// A value unchanged this long after the last change has settled (the
 /// camera applies queued steps 0.5-0.8 s apart).
 const SETTLE_QUIET: Duration = Duration::from_millis(900);
@@ -531,7 +579,10 @@ const SETTLE_QUIET: Duration = Duration::from_millis(900);
 pub fn exposure_order(code: PropCode, raw: i128) -> Option<f64> {
     use super::values::{Iso, ShutterSpeed};
     Some(match code {
-        PropCode::F_NUMBER => 6.0 * (raw.max(1) as f64 / 100.0).log2(),
+        PropCode::F_NUMBER => match super::values::FNumber::from_raw(u16::try_from(raw).ok()?) {
+            super::values::FNumber::Value(v) if v > 0 => 6.0 * (f64::from(v) / 100.0).log2(),
+            _ => return None,
+        },
         PropCode::EXPOSURE_BIAS_COMPENSATION | PropCode::FLASH_COMPENSATION => {
             raw as f64 * 3.0 / 1000.0
         }
@@ -587,6 +638,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_exposure_property_has_positions() {
+        let sample = [
+            (PropCode::F_NUMBER, 280),
+            (PropCode::EXPOSURE_BIAS_COMPENSATION, 0),
+            (PropCode::FLASH_COMPENSATION, 0),
+            (PropCode::SHUTTER_SPEED, 0x0001_003C),
+            (PropCode::ISO_SENSITIVITY, 400),
+        ];
+        assert_eq!(sample.len(), EXPOSURE_PROPERTIES.len());
+        for (code, v) in sample {
+            assert!(EXPOSURE_PROPERTIES.contains(&code));
+            assert!(exposure_order(code, v).is_some(), "{code}");
+        }
+    }
+
+    #[test]
     fn exposure_positions_are_in_third_stop_notches() {
         let pos = |c, v| exposure_order(c, v).unwrap();
         let notch = |c, a, b| (pos(c, b) - pos(c, a)).round() as i32;
@@ -606,6 +673,13 @@ mod tests {
             pos(PropCode::ISO_SENSITIVITY, 0x0100_0064) > pos(PropCode::ISO_SENSITIVITY, 819_200)
         );
         assert_eq!(exposure_order(PropCode::SHUTTER_SPEED, 0xFFFF_FFFF), None);
+        for special in [0, 0xFFFD, 0xFFFE, 0xFFFF, -1, 0x1_0000] {
+            assert_eq!(
+                exposure_order(PropCode::F_NUMBER, special),
+                None,
+                "{special}"
+            );
+        }
     }
 
     #[test]
