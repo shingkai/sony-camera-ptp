@@ -39,23 +39,35 @@ type Cam = SonyCamera<Box<dyn PtpTransport>>;
     about = "Control Sony cameras over USB (PC Remote mode)"
 )]
 struct Cli {
-    /// Record every PTP operation to this JSONL trace file.
-    #[arg(long, global = true)]
-    trace: Option<PathBuf>,
-    /// Record every USB transfer to this JSONL file (raw bytes, never redacted).
-    #[arg(long, global = true)]
-    trace_wire: Option<PathBuf>,
-    /// Redact identifying data (serial numbers) and leave image data out of traces.
-    #[arg(long, global = true)]
-    redact: bool,
     /// Select a camera by USB serial number or BUS:ADDRESS.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     device: Option<String>,
     /// Protocol version to ask for.
-    #[arg(long, global = true, value_enum, default_value_t = Protocol::Auto)]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_enum,
+        default_value_t = Protocol::Auto
+    )]
     protocol: Protocol,
+    /// Record every PTP operation to this JSONL trace file.
+    #[arg(long, global = true, help_heading = "Global options")]
+    trace: Option<PathBuf>,
+    /// Record every USB transfer to this JSONL file (raw bytes, never redacted).
+    #[arg(long, global = true, help_heading = "Global options")]
+    trace_wire: Option<PathBuf>,
+    /// Redact identifying data (serial numbers) and leave image data out of traces.
+    #[arg(long, global = true, help_heading = "Global options")]
+    redact: bool,
     /// More logging (-v debug, -vv trace).
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    #[arg(
+        short,
+        long,
+        global = true,
+        help_heading = "Global options",
+        action = clap::ArgAction::Count
+    )]
     verbose: u8,
     #[command(subcommand)]
     cmd: Cmd,
@@ -191,15 +203,63 @@ enum Cmd {
         #[arg(long)]
         report: Option<PathBuf>,
     },
-    /// Save live-view frames as JPEG files.
+    /// Stream live view as MJPEG, or save frames as JPEG files.
+    #[command(long_about = LIVE_VIEW_ABOUT, after_long_help = LIVE_VIEW_EXAMPLES)]
     LiveView {
-        /// Directory for the frames.
-        #[arg(long)]
-        out: PathBuf,
-        /// Number of frames (at least 1).
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
-        frames: u32,
+        /// Save frames as numbered JPEG files (lv00000.jpg, ...) in this
+        /// directory instead of streaming to stdout.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Stop after this many frames (default: run until stopped).
+        #[arg(long, value_name = "N", value_parser = parse_frames)]
+        frames: Option<u64>,
+        /// Request at most this many frames per second, e.g. 1, or 0.2 for
+        /// one every 5 seconds (default: as fast as the camera delivers, up
+        /// to 30).
+        #[arg(long, value_name = "RATE", value_parser = parse_fps)]
+        fps: Option<f64>,
     },
+}
+
+const LIVE_VIEW_ABOUT: &str = "\
+Stream live view as MJPEG, or save frames as JPEG files
+
+By default, writes the camera's live view to stdout as a raw MJPEG stream (JPEG \
+frames back to back) until stopped, for a player or encoder to read. Pass --out \
+to save numbered JPEG files instead. Refuses to write a stream to a terminal.
+
+The camera delivers up to about 30 frames per second at preview resolution. A \
+raw MJPEG stream has no timestamps, so tell the reader to timestamp frames as \
+they arrive (ffmpeg: -use_wallclock_as_timestamps 1) or give it the rate (VLC: \
+--mjpeg-fps).";
+
+const LIVE_VIEW_EXAMPLES: &str = "\
+Examples:
+  # Preview in a window
+  sony-camera-ptp live-view | ffplay -f mjpeg -use_wallclock_as_timestamps 1 -fflags nobuffer -
+
+  # Save 30 frames
+  sony-camera-ptp live-view --out frames/ --frames 30
+
+  # One frame every 5 seconds for an hour (timelapse)
+  sony-camera-ptp live-view --out timelapse/ --fps 0.2 --frames 720";
+
+/// `--frames`: at least 1.
+fn parse_frames(s: &str) -> Result<u64, String> {
+    match s.parse::<u64>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err("must be a whole number, at least 1".into()),
+    }
+}
+
+/// `--fps`: a rate above 0, at most 30 (the camera's limit).
+fn parse_fps(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|_| format!("`{s}` isn't a number"))?;
+    if v > 0.0 && v <= 30.0 {
+        Ok(v)
+    } else {
+        Err("must be above 0 and at most 30".into())
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -247,6 +307,17 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
             out: out.clone(),
         };
         return validate::run(cli, &opts, report.as_deref());
+    }
+    if let Cmd::LiveView { out: None, .. } = cli.cmd {
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() {
+            return Err(
+                "live-view streams MJPEG to stdout, which is a terminal; pipe it into a \
+                 player (e.g. `| ffplay -f mjpeg -use_wallclock_as_timestamps 1 -`) or pass \
+                 --out DIR to save frames"
+                    .into(),
+            );
+        }
     }
     let (mut cam, _) = connect(cli)?;
     match &cli.cmd {
@@ -383,22 +454,8 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
             save(out, &files)?;
             eprintln!("{} file(s)", files.len());
         }
-        Cmd::LiveView { out, frames } => {
-            std::fs::create_dir_all(out)?;
-            let t0 = Instant::now();
-            for i in 0..*frames {
-                let f = cam.live_view_frame()?;
-                let p = out.join(format!("lv{i:05}.jpg"));
-                std::fs::write(&p, &f.jpeg)?;
-                println!("{} ({} bytes)", p.display(), f.jpeg.len());
-            }
-            let s = t0.elapsed().as_secs_f64();
-            if *frames > 0 {
-                eprintln!(
-                    "{frames} frame(s) in {s:.2}s ({:.1} fps)",
-                    f64::from(*frames) / s
-                );
-            }
+        Cmd::LiveView { out, frames, fps } => {
+            live_view(&mut cam, out.as_deref(), *frames, *fps)?;
         }
     }
     cam.close()?;
@@ -480,6 +537,87 @@ fn discover(cli: &Cli, probe: bool) -> Result<(), BoxErr> {
 
 fn open_writer(p: &Path) -> Result<Box<dyn Write + Send>, BoxErr> {
     Ok(Box::new(BufWriter::new(File::create(p)?)))
+}
+
+/// Failed frames in a row before `live-view` gives up.
+const LIVE_VIEW_MAX_FAILURES: u32 = 3;
+
+/// `live-view`: stream frames to stdout, or save them to `out`, until
+/// `frames` are done, the reader closes the pipe, or the camera goes away.
+/// Other errors are recovered from, up to a few in a row.
+fn live_view(
+    cam: &mut Cam,
+    out: Option<&Path>,
+    frames: Option<u64>,
+    fps: Option<f64>,
+) -> Result<(), BoxErr> {
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir)?;
+    } else {
+        eprintln!("streaming live view to stdout (Ctrl+C to stop)");
+    }
+    let interval = fps.map(|r| Duration::from_secs_f64(1.0 / r));
+    let mut stdout = std::io::stdout().lock();
+    let t0 = Instant::now();
+    let mut count: u64 = 0;
+    let mut failures = 0;
+    let mut next_due = Instant::now();
+    let result = loop {
+        if frames.is_some_and(|n| count >= n) {
+            break Ok(());
+        }
+        if let Some(iv) = interval {
+            let now = Instant::now();
+            if next_due > now {
+                std::thread::sleep(next_due - now);
+            }
+            // Pace from each request's start; after a slow frame, don't
+            // burst to catch up.
+            next_due = next_due.max(now) + iv;
+        }
+        let f = match cam.live_view_frame() {
+            Ok(f) => {
+                failures = 0;
+                f
+            }
+            Err(Error::Disconnected) => break Err(Error::Disconnected.into()),
+            Err(e) => {
+                failures += 1;
+                if failures >= LIVE_VIEW_MAX_FAILURES {
+                    break Err(e.into());
+                }
+                eprintln!("warning: {e}; retrying");
+                if e.needs_recovery() {
+                    if let Err(e) = cam.recover() {
+                        break Err(e.into());
+                    }
+                }
+                continue;
+            }
+        };
+        match out {
+            Some(dir) => {
+                let p = dir.join(format!("lv{count:05}.jpg"));
+                std::fs::write(&p, &f.jpeg)?;
+                eprintln!("{} ({} bytes)", p.display(), f.jpeg.len());
+            }
+            None => {
+                let w = stdout.write_all(&f.jpeg).and_then(|()| stdout.flush());
+                match w {
+                    Ok(()) => {}
+                    // The reader is gone (player closed): a normal end.
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => break Ok(()),
+                    Err(e) => break Err(e.into()),
+                }
+            }
+        }
+        count += 1;
+    };
+    let s = t0.elapsed().as_secs_f64();
+    if count > 0 {
+        eprintln!("{count} frame(s) in {s:.2}s ({:.1} fps)", count as f64 / s);
+    }
+    result
 }
 
 fn connect(cli: &Cli) -> Result<(Cam, CameraDevice), BoxErr> {

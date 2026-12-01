@@ -4,6 +4,13 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ## [Unreleased]
 
+### Added
+
+- `live-view` streams MJPEG to stdout by default, for ffplay, VLC, ffmpeg or OBS to read. `--fps RATE` limits the rate (decimals allowed, e.g. `0.2` for one frame every 5 s), `--frames N` stops after N frames, and `--out DIR` saves JPEG files as before. It refuses to stream to a terminal, ends quietly when the reader closes the pipe, and recovers from transient errors.
+- Example scripts in `crates/sony-camera-ptp-cli/examples/`: preview in ffplay or VLC, record to MP4, send to OBS over UDP, a Linux webcam through v4l2loopback, and timelapses.
+- `SonyCamera::wait_live_view_ready`: wait until Live View Status is enabled.
+- CLI help lists global options under their own heading.
+
 ### Tested
 
 - macOS (15.5, Apple silicon) with the RX100 IV and a7 III: `validate` passes all checks on both, including capture (RAW+JPEG on the a7 III). Recovery after a killed client and unplug detection also tested on the RX100 IV.
@@ -15,6 +22,7 @@ All notable changes to `sony-camera-ptp` and `sony-camera-ptp-cli` are listed he
 
 ### Changed
 
+- **Breaking (CLI):** `live-view` without `--out` now streams to stdout instead of failing; `--frames` defaults to unlimited instead of 1. Per-frame lines go to stderr.
 - The busy-interface error and the README now say to run `killall -9 ptpcamerad` on macOS; `ptpcamerad` ignores a plain `killall`. The README also mentions macOS's one-time prompt to allow a new USB accessory.
 
 ## [0.1.0] - 2026-12-01

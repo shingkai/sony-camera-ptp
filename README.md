@@ -58,6 +58,16 @@ sony-camera-ptp set 0xD21E 800 --exposure   # ISO 800
 
 With more than one camera connected, the tool asks which one to use (or pass `--device BUS:ADDRESS`, as shown by `discover`).
 
+## Stream live view
+
+`live-view` writes the camera's live view to stdout as an MJPEG stream (up to about 30 fps, at preview resolution) for a player or encoder to read:
+
+```sh
+sony-camera-ptp live-view | ffplay -f mjpeg -use_wallclock_as_timestamps 1 -fflags nobuffer -
+```
+
+`--fps RATE` slows it down (e.g. `--fps 1`), `--frames N` stops after N frames, and `--out DIR` saves JPEG files instead. [Example scripts](crates/sony-camera-ptp-cli/examples) preview it in ffplay or VLC, record it to MP4, send it to OBS (whose Virtual Camera makes it a webcam), make it a webcam on Linux with v4l2loopback, and make timelapses.
+
 ## Validate your camera
 
 `validate` runs a set of checks against the connected camera and prints a report:
@@ -207,7 +217,7 @@ Run `sony-camera-ptp help <command>` for every option.
 | `get CODE` / `set CODE VALUE` | Read or write one property (`--exposure` for ISO, shutter, aperture, compensation) |
 | `capture --out DIR` | Take a picture and download it (`--hold-ms` for a burst, `--bulb SECONDS` for bulb) |
 | `drain --out DIR` | Download pictures already waiting in the camera |
-| `live-view --out DIR` | Save live-view frames |
+| `live-view` | Stream live view as MJPEG to stdout (`--out DIR` saves frames, `--fps`, `--frames`) |
 | `trigger` | Press the shutter without downloading |
 | `watch` | Print property changes as they happen |
 | `validate` | Check the camera against the library and print a report |
