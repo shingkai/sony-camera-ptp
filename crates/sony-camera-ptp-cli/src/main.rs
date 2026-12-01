@@ -1,0 +1,680 @@
+//! `sony-camera-ptp`: a thin command-line tool over the sony-camera-ptp
+//! library, for controlling a camera, recording traces and testing.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+use sony_camera_ptp::codes::PropCode;
+use sony_camera_ptp::ptp::PtpValue;
+use sony_camera_ptp::sony::names::{control_name, event_name, property_name};
+use sony_camera_ptp::sony::values::{
+    FNumber, FocusIndication, Iso, LiveViewStatus, SaveDestination, ShootingFileInfo, ShutterSpeed,
+    ev_from_raw,
+};
+use sony_camera_ptp::sony::{
+    ButtonState, CapturedObject, PropertyDesc, PropertyForm, PropertySnapshot,
+    SONY_VENDOR_EXTENSION_ID, read_device_info,
+};
+use sony_camera_ptp::transport::record::{RecordOptions, RecordingTransport};
+use sony_camera_ptp::transport::usb::{
+    CameraDevice, UsbMode, UsbOptions, UsbTransport, list_cameras,
+};
+use sony_camera_ptp::transport::{PtpTransport, TransactionOptions};
+use sony_camera_ptp::{CaptureOptions, ConnectOptions, Error, ProtocolRequest, SonyCamera};
+
+type BoxErr = Box<dyn std::error::Error>;
+type Cam = SonyCamera<Box<dyn PtpTransport>>;
+
+#[derive(Parser)]
+#[command(
+    name = "sony-camera-ptp",
+    version,
+    about = "Control Sony cameras over USB (PC Remote mode)"
+)]
+struct Cli {
+    /// Record every PTP operation to this JSONL trace file.
+    #[arg(long, global = true)]
+    trace: Option<PathBuf>,
+    /// Record every USB transfer to this JSONL file (raw bytes, never redacted).
+    #[arg(long, global = true)]
+    trace_wire: Option<PathBuf>,
+    /// Redact identifying data (serial numbers) and leave image data out of traces.
+    #[arg(long, global = true)]
+    redact: bool,
+    /// Select a camera by USB serial number or BUS:ADDRESS.
+    #[arg(long, global = true)]
+    device: Option<String>,
+    /// Protocol version to ask for.
+    #[arg(long, global = true, value_enum, default_value_t = Protocol::Auto)]
+    protocol: Protocol,
+    /// More logging (-v debug, -vv trace).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Protocol {
+    /// Ask for v3; v2-only cameras answer v2.
+    Auto,
+    /// Ask for v2 (for cameras that speak both).
+    V2,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List Sony USB devices (nothing is opened unless --probe).
+    Discover {
+        /// Open each Still Image device and read DeviceInfo to tell PC Remote from MTP.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Connect and print device and protocol information.
+    Info,
+    /// Print every property and control descriptor.
+    Props,
+    /// Print one property.
+    Get {
+        /// Property code, hex (e.g. d215 or 0xD215).
+        code: String,
+    },
+    /// Write a property and wait for it to take.
+    Set {
+        /// Property code, hex.
+        code: String,
+        /// Value (decimal or 0x hex).
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        /// Skip the allowed-values check and don't wait.
+        #[arg(long)]
+        raw: bool,
+        /// For exposure settings: step to the value (v2) or write it (v3).
+        #[arg(long, conflicts_with = "raw")]
+        exposure: bool,
+    },
+    /// Send SDIO_SetExtDevicePropValue with a value of an explicit width,
+    /// for properties not in the snapshot (experiments).
+    RawSet {
+        /// Property code, hex.
+        code: String,
+        /// Value (decimal or 0x hex; negative values are two's complement).
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        /// Width in bytes: 1, 2 or 4.
+        #[arg(long, default_value_t = 1)]
+        width: u8,
+    },
+    /// Step a notch control (v2 exposure settings, Near/Far, ...).
+    Step {
+        /// Control code, hex.
+        code: String,
+        /// Signed number of steps.
+        #[arg(allow_hyphen_values = true)]
+        steps: i16,
+    },
+    /// Press and release a button control (or only press/release it).
+    Button {
+        /// Control code, hex.
+        code: String,
+        /// Only press, or only release.
+        #[arg(long, value_enum)]
+        only: Option<Only>,
+    },
+    /// Report events and property changes until Enter or --seconds.
+    Watch {
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Re-read all properties this often even without an event (ms; 0 = only on events).
+        #[arg(long, default_value_t = 1000)]
+        poll_ms: u64,
+    },
+    /// Press the shutter (S1, S2, release) without waiting or downloading.
+    Trigger {
+        /// Use the one-shot release control instead (single drive only;
+        /// unreliable on v2 bodies).
+        #[arg(long)]
+        one_shot: bool,
+    },
+    /// Take a still and download what it produced.
+    Capture {
+        /// Directory for the files.
+        #[arg(long)]
+        out: PathBuf,
+        /// Give up if no shot is ready after this many seconds (default: from the shutter speed).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Fail instead of first downloading shots already waiting.
+        #[arg(long)]
+        no_pre_drain: bool,
+        /// Bulb exposure of this many seconds (set the shutter speed to BULB first).
+        #[arg(long)]
+        bulb: Option<f64>,
+    },
+    /// Download every shot waiting in camera memory.
+    Drain {
+        /// Directory for the files.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Save live-view frames as JPEG files.
+    LiveView {
+        /// Directory for the frames.
+        #[arg(long)]
+        out: PathBuf,
+        /// Number of frames (at least 1).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        frames: u32,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Only {
+    Down,
+    Up,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let level = match cli.verbose {
+        0 => "sony_camera_ptp=info",
+        1 => "sony_camera_ptp=debug",
+        _ => "sony_camera_ptp=trace",
+    };
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| level.into());
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+    match run(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<(), BoxErr> {
+    if let Cmd::Discover { probe } = cli.cmd {
+        return discover(cli, probe);
+    }
+    let mut cam = connect(cli)?;
+    match &cli.cmd {
+        Cmd::Discover { .. } => unreachable!(),
+        Cmd::Info => print_info(&cam, cli.redact),
+        Cmd::Props => print_props(cam.properties(), &cam),
+        Cmd::Get { code } => {
+            let code = parse_code(code)?;
+            let d = cam.properties().require(code)?;
+            print_desc(d, &cam);
+        }
+        Cmd::Set {
+            code,
+            value,
+            raw,
+            exposure,
+        } => {
+            let code = parse_code(code)?;
+            let value = parse_int(value)?;
+            if *exposure {
+                let t0 = Instant::now();
+                cam.set_exposure(code, value)?;
+                eprintln!("took {:.2}s", t0.elapsed().as_secs_f64());
+                print_desc(cam.properties().require(code)?, &cam);
+            } else if *raw {
+                let r = cam.set_property_raw(code, value)?;
+                println!("response: {}", r.code());
+            } else {
+                cam.set_property_and_wait(code, value, Duration::from_secs(3))?;
+                print_desc(cam.properties().require(code)?, &cam);
+            }
+        }
+        Cmd::RawSet { code, value, width } => {
+            let code = parse_code(code)?;
+            if ![1, 2, 4].contains(width) {
+                return Err("--width must be 1, 2 or 4".into());
+            }
+            let v = parse_int(value)?;
+            let bits = u32::from(*width) * 8;
+            if v < -(1i128 << (bits - 1)) || v >= 1i128 << bits {
+                return Err(format!("{v} doesn't fit in {width} byte(s)").into());
+            }
+            let bytes = (v as i64).to_le_bytes()[..usize::from(*width)].to_vec();
+            let r = cam.raw_transaction(
+                &sony_camera_ptp::transport::Command::new(
+                    sony_camera_ptp::codes::OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE,
+                )
+                .with_params(&[u32::from(code.0)])?,
+                sony_camera_ptp::transport::DataPhase::Out(&bytes),
+            )?;
+            println!("response: {}", r.code());
+        }
+        Cmd::Step { code, steps } => {
+            let code = parse_code(code)?;
+            let before = cam.properties().current(code);
+            cam.step(code, *steps)?;
+            // The new value shows after a fraction of a second.
+            let end = Instant::now() + Duration::from_secs(2);
+            let mut after = before;
+            while after == before && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+                after = cam.refresh_properties()?.current(code);
+            }
+            println!("{code}: {before:?} -> {after:?}");
+        }
+        Cmd::Button { code, only } => {
+            let code = parse_code(code)?;
+            match only {
+                Some(Only::Down) => cam.button(code, ButtonState::Down)?,
+                Some(Only::Up) => cam.button(code, ButtonState::Up)?,
+                None => {
+                    cam.button(code, ButtonState::Down)?;
+                    cam.button(code, ButtonState::Up)?;
+                }
+            }
+        }
+        Cmd::Watch { seconds, poll_ms } => watch(&mut cam, *seconds, *poll_ms)?,
+        Cmd::Trigger { one_shot } => {
+            if *one_shot {
+                cam.request_one_shot()?;
+            } else {
+                cam.trigger()?;
+            }
+            // Closing the session before the shot starts can cancel it.
+            let t0 = Instant::now();
+            if cam.wait_for_shot_start(Duration::from_secs(10))? {
+                println!(
+                    "shot started after {:.2}s; `drain` downloads it",
+                    t0.elapsed().as_secs_f64()
+                );
+            } else {
+                println!("no shot started within 10s");
+            }
+        }
+        Cmd::Capture {
+            out,
+            timeout,
+            no_pre_drain,
+            bulb,
+        } => {
+            let opts = CaptureOptions::default()
+                .with_timeout(timeout.map(Duration::from_secs))
+                .with_pre_drain(!no_pre_drain);
+            let t0 = Instant::now();
+            let files = match bulb {
+                Some(s) => cam.capture_bulb(
+                    Duration::try_from_secs_f64(*s)
+                        .map_err(|_| "--bulb needs a non-negative number of seconds")?,
+                    &opts,
+                )?,
+                None => cam.capture(&opts)?,
+            };
+            save(out, &files)?;
+            eprintln!(
+                "{} file(s) in {:.2}s",
+                files.len(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        Cmd::Drain { out } => {
+            let files = cam.drain(&CaptureOptions::default())?;
+            save(out, &files)?;
+            eprintln!("{} file(s)", files.len());
+        }
+        Cmd::LiveView { out, frames } => {
+            std::fs::create_dir_all(out)?;
+            let t0 = Instant::now();
+            for i in 0..*frames {
+                let f = cam.live_view_frame()?;
+                let p = out.join(format!("lv{i:05}.jpg"));
+                std::fs::write(&p, &f.jpeg)?;
+                println!("{} ({} bytes)", p.display(), f.jpeg.len());
+            }
+            let s = t0.elapsed().as_secs_f64();
+            if *frames > 0 {
+                eprintln!(
+                    "{frames} frame(s) in {s:.2}s ({:.1} fps)",
+                    f64::from(*frames) / s
+                );
+            }
+        }
+    }
+    cam.close()?;
+    Ok(())
+}
+
+fn parse_code(s: &str) -> Result<PropCode, BoxErr> {
+    let h = s.trim_start_matches("0x").trim_start_matches("0X");
+    Ok(PropCode(u16::from_str_radix(h, 16)?))
+}
+
+fn parse_int(s: &str) -> Result<i128, BoxErr> {
+    Ok(
+        match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(h) => i128::from_str_radix(h, 16)?,
+            None => s.parse()?,
+        },
+    )
+}
+
+fn redact_str(s: &str, redact: bool) -> String {
+    if redact {
+        "X".repeat(s.chars().count())
+    } else {
+        s.to_string()
+    }
+}
+
+fn matches_selector(d: &CameraDevice, sel: &Option<String>) -> bool {
+    match sel {
+        None => true,
+        Some(s) => {
+            d.serial_number() == Some(s.as_str()) || format!("{}:{}", d.bus_id(), d.address()) == *s
+        }
+    }
+}
+
+fn discover(cli: &Cli, probe: bool) -> Result<(), BoxErr> {
+    let devs = list_cameras()?;
+    if devs.is_empty() {
+        println!("no Sony USB devices found");
+    }
+    for d in devs.iter().filter(|d| matches_selector(d, &cli.device)) {
+        let mut mode = d.mode();
+        let mut detail = String::new();
+        if probe && mode == UsbMode::StillImage {
+            let r = UsbTransport::open(d, UsbOptions::default())
+                .and_then(|mut t| read_device_info(&mut t, &TransactionOptions::default()));
+            match r {
+                Ok(di) => {
+                    mode = if di.vendor_extension_id == SONY_VENDOR_EXTENSION_ID {
+                        UsbMode::PcRemote
+                    } else {
+                        UsbMode::Mtp
+                    };
+                    detail = format!(" model={} version={}", di.model, di.device_version);
+                }
+                Err(e) => detail = format!(" probe failed: {e}"),
+            }
+        }
+        println!(
+            "{}:{}  054c:{:04x}  {:<11} {}{}{}",
+            d.bus_id(),
+            d.address(),
+            d.product_id(),
+            format!("{mode:?}"),
+            d.label().or(d.product_string()).unwrap_or("?"),
+            d.serial_number()
+                .map(|s| format!(" serial={}", redact_str(s, cli.redact)))
+                .unwrap_or_default(),
+            detail
+        );
+        if let Some(h) = mode.hint() {
+            println!("    hint: {h}");
+        }
+    }
+    Ok(())
+}
+
+fn open_writer(p: &Path) -> Result<Box<dyn Write + Send>, BoxErr> {
+    Ok(Box::new(BufWriter::new(File::create(p)?)))
+}
+
+fn connect(cli: &Cli) -> Result<Cam, BoxErr> {
+    if cli.redact && cli.trace_wire.is_some() {
+        eprintln!("warning: --redact doesn't apply to --trace-wire; don't share the wire trace.");
+    }
+    let devs = list_cameras()?;
+    let dev = devs
+        .iter()
+        .filter(|d| matches_selector(d, &cli.device))
+        .find(|d| d.mode() == UsbMode::StillImage)
+        .or_else(|| devs.iter().find(|d| matches_selector(d, &cli.device)))
+        .ok_or(Error::NotFound)?;
+    let mut usb = UsbTransport::open(dev, UsbOptions::default())?;
+    if let Some(p) = &cli.trace_wire {
+        usb.set_wire_trace(Some(open_writer(p)?));
+    }
+    let transport: Box<dyn PtpTransport> = match &cli.trace {
+        Some(p) => Box::new(RecordingTransport::new(
+            usb,
+            open_writer(p)?,
+            RecordOptions::default().with_redact(cli.redact),
+        )),
+        None => Box::new(usb),
+    };
+    let protocol = match cli.protocol {
+        Protocol::Auto => ProtocolRequest::PreferV3,
+        Protocol::V2 => ProtocolRequest::V2,
+    };
+    Ok(SonyCamera::connect(
+        transport,
+        ConnectOptions::default().with_protocol(protocol),
+    )?)
+}
+
+fn print_info(cam: &Cam, redact: bool) {
+    let di = cam.device_info();
+    let ext = cam.ext_device_info();
+    let hex = |v: &[PropCode]| {
+        v.iter()
+            .map(|c| format!("{:04x}", c.0))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!("model:            {} ({:?})", di.model, cam.model());
+    println!("manufacturer:     {}", di.manufacturer);
+    println!("device version:   {}", di.device_version);
+    println!(
+        "serial:           {}",
+        redact_str(&di.serial_number, redact)
+    );
+    println!("support tier:     {:?}", cam.support_tier());
+    println!(
+        "vendor extension: 0x{:08X} v{} {:?}",
+        di.vendor_extension_id, di.vendor_extension_version, di.vendor_extension_desc
+    );
+    println!("protocol:         {:?}", cam.protocol_version());
+    let ops: Vec<String> = di
+        .operations_supported
+        .iter()
+        .map(|o| format!("{:04x}", o.0))
+        .collect();
+    println!("operations ({}): {}", ops.len(), ops.join(" "));
+    println!(
+        "properties ({}): {}",
+        ext.properties.len(),
+        hex(&ext.properties)
+    );
+    println!(
+        "controls ({}):   {}",
+        ext.controls.len(),
+        hex(&ext.controls)
+    );
+    let s = cam.properties();
+    println!(
+        "snapshot:         {} descriptors (header says {:?}){}",
+        s.len(),
+        s.declared_count(),
+        s.parse_failure()
+            .map(|f| format!(", PARTIAL: {} at offset {}", f.reason, f.offset))
+            .unwrap_or_default()
+    );
+}
+
+fn name_of(code: PropCode, cam: &Cam) -> &'static str {
+    if cam.has_control(code) {
+        control_name(code.0).or_else(|| property_name(code.0))
+    } else {
+        property_name(code.0)
+    }
+    .unwrap_or("")
+}
+
+/// A human-readable rendering of the values this crate understands.
+fn meaning(code: PropCode, v: &PtpValue) -> Option<String> {
+    let i = v.as_i128()?;
+    Some(match code {
+        PropCode::SHUTTER_SPEED => ShutterSpeed::from_raw(i as u32).to_string(),
+        PropCode::F_NUMBER => FNumber::from_raw(i as u16).to_string(),
+        PropCode::ISO_SENSITIVITY => Iso::from_raw(i as u32).to_string(),
+        PropCode::EXPOSURE_BIAS_COMPENSATION | PropCode::FLASH_COMPENSATION => {
+            format!("{:+.1} EV", ev_from_raw(i as i16))
+        }
+        PropCode::SHOOTING_FILE_INFO => format!("{:?}", ShootingFileInfo::from_raw(i as u16)),
+        PropCode::LIVE_VIEW_STATUS => format!("{:?}", LiveViewStatus::from_raw(i as u8)),
+        PropCode::FOCUS_INDICATION => format!("{:?}", FocusIndication::from_raw(i as u8)),
+        PropCode::STILL_IMAGE_SAVE_DESTINATION => {
+            format!("{:?}", SaveDestination::from_raw(i as u16))
+        }
+        _ => return None,
+    })
+}
+
+fn form_str(f: &PropertyForm) -> String {
+    let list = |v: &[PtpValue]| {
+        let s: Vec<String> = v.iter().take(12).map(|x| x.to_string()).collect();
+        let more = v.len().saturating_sub(12);
+        format!(
+            "[{}]{}",
+            s.join(", "),
+            if more > 0 {
+                format!(" +{more}")
+            } else {
+                String::new()
+            }
+        )
+    };
+    match f {
+        PropertyForm::None => "-".into(),
+        PropertyForm::Range { min, max, step } => format!("range {min}..{max} step {step}"),
+        PropertyForm::Enum { settable, readable } if settable == readable => {
+            format!("enum{}", list(settable))
+        }
+        PropertyForm::Enum { settable, readable } => {
+            format!("set{} get{}", list(settable), list(readable))
+        }
+        _ => "?".into(),
+    }
+}
+
+fn print_desc(d: &PropertyDesc, cam: &Cam) {
+    let kind = match d.control_type() {
+        Some(t) => format!("{t:?}"),
+        None => (if d.settable() { "get/set" } else { "get" }).into(),
+    };
+    println!(
+        "0x{:04X} {:<38} {:<4} {:<8} {:<11} {}{}  {}",
+        d.code.0,
+        name_of(d.code, cam),
+        format!("{:?}", d.data_type),
+        kind,
+        format!("{:?}", d.enabled()),
+        d.current,
+        meaning(d.code, &d.current)
+            .map(|m| format!(" = {m}"))
+            .unwrap_or_default(),
+        form_str(&d.form)
+    );
+}
+
+fn print_props(s: &PropertySnapshot, cam: &Cam) {
+    for d in s.iter() {
+        print_desc(d, cam);
+    }
+    if let Some(f) = s.parse_failure() {
+        println!(
+            "PARTIAL: stopped at offset {} ({:?}): {}",
+            f.offset, f.prop, f.reason
+        );
+    }
+}
+
+fn watch(cam: &mut Cam, seconds: Option<u64>, poll_ms: u64) -> Result<(), BoxErr> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    if seconds.is_none() {
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            s.store(true, Ordering::Relaxed);
+        });
+        eprintln!("watching; press Enter to stop");
+    }
+    let start = Instant::now();
+    let deadline = seconds.map(|s| start + Duration::from_secs(s));
+    let poll = (poll_ms > 0).then(|| Duration::from_millis(poll_ms));
+    let mut last_read = Instant::now();
+    let mut prev = cam.properties().clone();
+    let mut pending = false;
+    while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| Instant::now() < d) {
+        let ev = cam.next_event(Duration::from_millis(100))?;
+        let ts = start.elapsed().as_secs_f64();
+        if let Some(e) = &ev {
+            let params: Vec<String> = e.params().iter().map(|p| format!("0x{p:X}")).collect();
+            println!(
+                "{ts:8.3}s event 0x{:04X} {} [{}]",
+                e.code().0,
+                event_name(e.code().0).unwrap_or(""),
+                params.join(", ")
+            );
+            pending = true;
+        }
+        if ev.is_none() && (pending || poll.is_some_and(|p| last_read.elapsed() >= p)) {
+            let new = cam.refresh_properties()?.clone();
+            last_read = Instant::now();
+            pending = false;
+            for d in new.iter() {
+                let old = prev.get(d.code);
+                if old.map(|o| (&o.current, o.is_enabled)) != Some((&d.current, d.is_enabled)) {
+                    println!(
+                        "{ts:8.3}s 0x{:04X} {}: {} -> {}{}",
+                        d.code.0,
+                        name_of(d.code, cam),
+                        old.map_or("-".into(), |o| o.current.to_string()),
+                        d.current,
+                        meaning(d.code, &d.current)
+                            .map(|m| format!(" ({m})"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            prev = new;
+        }
+    }
+    Ok(())
+}
+
+fn save(dir: &Path, files: &[CapturedObject]) -> Result<(), BoxErr> {
+    std::fs::create_dir_all(dir)?;
+    for f in files {
+        let name = Path::new(&f.info.filename)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "shot.bin".into());
+        let p = dir.join(&name);
+        std::fs::write(&p, &f.data)?;
+        println!(
+            "{} ({} bytes){}",
+            p.display(),
+            f.data.len(),
+            if f.taken_before_capture {
+                " [was already waiting]"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}

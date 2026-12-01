@@ -1,0 +1,4 @@
+/target
+
+# Unredacted local traces (only redacted fixtures belong in the repo)
+/traces-local/

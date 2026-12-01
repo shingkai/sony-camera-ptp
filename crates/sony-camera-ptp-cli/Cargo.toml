@@ -1,0 +1,20 @@
+[package]
+name = "sony-camera-ptp-cli"
+description = "Thin command-line tool for sony-camera-ptp: control, recording traces and testing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true # the CLI may raise this independently of the library
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "sony-camera-ptp"
+path = "src/main.rs"
+# The binary shares its name with the library; documenting both collides.
+doc = false
+
+[dependencies]
+sony-camera-ptp = { path = "../sony-camera-ptp", features = ["usb", "trace"] }
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde_json = "1"
