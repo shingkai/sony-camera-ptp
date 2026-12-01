@@ -20,8 +20,10 @@ use crate::transport::{Command, DataPhase, PtpTransport};
 
 /// Minimum interval between live-view requests.
 const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(33);
-/// Attempts when the camera answers "not ready yet".
-const NOT_READY_RETRIES: u32 = 10;
+/// How long to keep retrying while the camera answers "no frame yet".
+/// Right after a shot, while the camera shows its review image, frames
+/// stop for a second or more (RX100 IV).
+const NOT_READY_BUDGET: Duration = Duration::from_secs(3);
 
 /// One live-view frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,11 +55,26 @@ impl LiveViewFrame {
                     ),
                 })
         };
+        // The image can't overlap the offset/size header (8 bytes; 16 in
+        // v3). An empty image (no frame) has nothing to check.
+        let header = if v3 { 16 } else { 8 };
+        if img_len > 0 && img_off < header {
+            return Err(Error::Parse {
+                prop: None,
+                offset: 0,
+                reason: format!(
+                    "live-view image offset {img_off} overlaps the {header}-byte header"
+                ),
+            });
+        }
         let jpeg = slice(img_off, img_len, "live-view image")?;
         let focal_frame_info = if v3 {
             match (r.u32(), r.u32()) {
                 (Ok(off), Ok(len)) if len > 0 => {
-                    slice(off as usize, len as usize, "focal-frame info").unwrap_or_default()
+                    slice(off as usize, len as usize, "focal-frame info").unwrap_or_else(|e| {
+                        tracing::warn!(error = %e, "ignoring focal-frame info");
+                        Vec::new()
+                    })
                 }
                 _ => Vec::new(),
             }
@@ -108,7 +125,8 @@ impl<T: PtpTransport> SonyCamera<T> {
                 .ok_or_error(OpCode::GET_OBJECT_INFO)?;
             self.live_view_info_read = true;
         }
-        for _ in 0..NOT_READY_RETRIES {
+        let give_up = Instant::now() + NOT_READY_BUDGET;
+        while Instant::now() < give_up {
             if let Some(t) = self.last_live_view {
                 let wait = MIN_FRAME_INTERVAL.saturating_sub(t.elapsed());
                 if !wait.is_zero() {
@@ -160,6 +178,15 @@ mod tests {
         let f = LiveViewFrame::parse(&d, true).unwrap();
         assert_eq!(f.jpeg, vec![0xFF, 0xD8]);
         assert_eq!(f.focal_frame_info, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rejects_image_overlapping_the_header() {
+        let mut d = Vec::new();
+        for v in [4u32, 2] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(LiveViewFrame::parse(&d, false).is_err());
     }
 
     #[test]

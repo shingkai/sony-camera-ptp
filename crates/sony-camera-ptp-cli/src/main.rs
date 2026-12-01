@@ -103,9 +103,10 @@ enum Cmd {
     RawSet {
         /// Property code, hex.
         code: String,
-        /// Value (decimal or 0x hex).
+        /// Value (decimal or 0x hex; negative values are two's complement).
+        #[arg(allow_hyphen_values = true)]
         value: String,
-        /// Width in bytes (1, 2 or 4).
+        /// Width in bytes: 1, 2 or 4.
         #[arg(long, default_value_t = 1)]
         width: u8,
     },
@@ -167,8 +168,8 @@ enum Cmd {
         /// Directory for the frames.
         #[arg(long)]
         out: PathBuf,
-        /// Number of frames.
-        #[arg(long, default_value_t = 1)]
+        /// Number of frames (at least 1).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
         frames: u32,
     },
 }
@@ -238,8 +239,15 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
         }
         Cmd::RawSet { code, value, width } => {
             let code = parse_code(code)?;
-            let v = parse_int(value)? as u32;
-            let bytes = v.to_le_bytes()[..usize::from(*width).min(4)].to_vec();
+            if ![1, 2, 4].contains(width) {
+                return Err("--width must be 1, 2 or 4".into());
+            }
+            let v = parse_int(value)?;
+            let bits = u32::from(*width) * 8;
+            if v < -(1i128 << (bits - 1)) || v >= 1i128 << bits {
+                return Err(format!("{v} doesn't fit in {width} byte(s)").into());
+            }
+            let bytes = (v as i64).to_le_bytes()[..usize::from(*width)].to_vec();
             let r = cam.raw_transaction(
                 &sony_camera_ptp::transport::Command::new(
                     sony_camera_ptp::codes::OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE,
@@ -302,7 +310,11 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
                 .with_pre_drain(!no_pre_drain);
             let t0 = Instant::now();
             let files = match bulb {
-                Some(s) => cam.capture_bulb(Duration::from_secs_f64(*s), &opts)?,
+                Some(s) => cam.capture_bulb(
+                    Duration::try_from_secs_f64(*s)
+                        .map_err(|_| "--bulb needs a non-negative number of seconds")?,
+                    &opts,
+                )?,
                 None => cam.capture(&opts)?,
             };
             save(out, &files)?;
@@ -327,10 +339,12 @@ fn run(cli: &Cli) -> Result<(), BoxErr> {
                 println!("{} ({} bytes)", p.display(), f.jpeg.len());
             }
             let s = t0.elapsed().as_secs_f64();
-            eprintln!(
-                "{frames} frame(s) in {s:.2}s ({:.1} fps)",
-                f64::from(*frames) / s
-            );
+            if *frames > 0 {
+                eprintln!(
+                    "{frames} frame(s) in {s:.2}s ({:.1} fps)",
+                    f64::from(*frames) / s
+                );
+            }
         }
     }
     cam.close()?;

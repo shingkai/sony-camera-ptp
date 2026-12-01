@@ -276,6 +276,16 @@ impl UsbTransport {
                 None
             }
         };
+        // A packet size of 0 would make every interrupt transfer empty.
+        let (intr, addr_int) = match intr {
+            Some(ep) if ep.max_packet_size() == 0 => {
+                tracing::warn!(
+                    "interrupt endpoint reports a max packet size of 0; events are unavailable"
+                );
+                (None, None)
+            }
+            other => (other, addr_int),
+        };
         // Framing divides by the packet size; a zero from a malformed
         // descriptor would panic later.
         if bulk_in.max_packet_size() == 0 || bulk_out.max_packet_size() == 0 {

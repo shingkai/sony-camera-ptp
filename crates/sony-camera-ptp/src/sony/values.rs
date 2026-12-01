@@ -12,7 +12,8 @@ pub enum ShootingFileInfo {
     /// `0x0001..=0x7FFF`: shots exist but are still being processed. The
     /// value is the count; the shot can't be transferred yet.
     Processing(u16),
-    /// Top bit set: `count` shots can be transferred now.
+    /// Top bit set and a count of at least 1: `count` shots can be
+    /// transferred now.
     Ready(u16),
 }
 
@@ -20,7 +21,9 @@ impl ShootingFileInfo {
     /// Decode the raw value.
     pub fn from_raw(raw: u16) -> Self {
         match raw {
-            0 => Self::None,
+            // 0x8000 (top bit, no count) isn't a valid "files ready" value:
+            // transferable starts at 0x8001.
+            0 | 0x8000 => Self::None,
             r if r & 0x8000 == 0 => Self::Processing(r),
             r => Self::Ready(r & 0x7FFF),
         }
@@ -309,6 +312,7 @@ mod tests {
             ShootingFileInfo::Ready(4)
         );
         assert!(!ShootingFileInfo::from_raw(1).is_ready());
+        assert_eq!(ShootingFileInfo::from_raw(0x8000), ShootingFileInfo::None);
     }
 
     #[test]

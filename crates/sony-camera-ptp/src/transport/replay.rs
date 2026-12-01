@@ -5,7 +5,12 @@ use std::collections::VecDeque;
 use std::io::BufRead;
 use std::path::Path;
 
-use super::trace_format::{SAME_AS_PREVIOUS, TraceRecord, TraceResponse, from_hex, to_hex};
+use super::trace_format::{
+    FORMAT_VERSION, SAME_AS_PREVIOUS, TraceRecord, TraceResponse, from_hex, to_hex,
+};
+
+/// Largest elided data phase replayed as zeros when the caller sets no limit.
+const MAX_ELIDED_BYTES: u64 = 1 << 31;
 use super::{
     Command, DataPhase, Event, PtpTransport, RecoveryOutcome, Response, TransactionOptions,
     TransportCapabilities, TransportKind,
@@ -65,7 +70,17 @@ impl ReplayTransport {
             }
             let rec: TraceRecord = serde_json::from_str(&line)
                 .map_err(|e| mismatch(format!("trace line {}: {e}", n + 1)))?;
-            if let TraceRecord::Header { redacted: r, .. } = &rec {
+            if let TraceRecord::Header {
+                redacted: r,
+                format,
+                ..
+            } = &rec
+            {
+                if *format > FORMAT_VERSION {
+                    return Err(mismatch(format!(
+                        "trace format {format} is newer than this crate supports ({FORMAT_VERSION})"
+                    )));
+                }
                 redacted = *r;
                 continue;
             }
@@ -203,6 +218,11 @@ impl PtpTransport for ReplayTransport {
                     }
                 }
                 let bytes = if elided {
+                    if orig_len > MAX_ELIDED_BYTES {
+                        return Err(mismatch(format!(
+                            "elided data phase of {orig_len} bytes is larger than replay allows"
+                        )));
+                    }
                     vec![0; orig_len as usize]
                 } else if hex.as_deref() == Some(SAME_AS_PREVIOUS) {
                     self.last_in.get(&op).cloned().ok_or_else(|| {

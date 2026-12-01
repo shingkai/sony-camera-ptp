@@ -240,6 +240,42 @@ pub enum PtpValue {
 }
 
 impl PtpValue {
+    /// Encode as PTP wire bytes: little-endian integers, PTP strings (a
+    /// `u8` count of UTF-16 units including the NUL, then the units),
+    /// arrays as a `u32` count then the elements.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.encode_into(&mut out);
+        out
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::I8(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::U8(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::I16(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::U16(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::I32(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::U32(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::I64(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::U64(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::I128(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::U128(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Self::Str(s) => {
+                let mut w = super::reader::Writer::default();
+                super::reader::write_ptp_string(&mut w, s);
+                out.extend_from_slice(&w.buf);
+            }
+            Self::Array(v) => {
+                out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                for x in v {
+                    x.encode_into(out);
+                }
+            }
+            Self::Raw(b) => out.extend_from_slice(b),
+        }
+    }
+
     /// The value as an `i128`, for integer variants.
     pub fn as_i128(&self) -> Option<i128> {
         Some(match *self {
@@ -310,6 +346,25 @@ mod tests {
     fn unknown_type_cannot_be_read() {
         let mut r = Reader::new(&[0; 8]);
         assert!(DataType::Unknown(0x1234).read_value(&mut r).is_err());
+    }
+
+    #[test]
+    fn values_encode_and_read_back() {
+        for (t, v) in [
+            (DataType::U16, PtpValue::U16(0x8013)),
+            (DataType::I8, PtpValue::I8(-2)),
+            (DataType::Str, PtpValue::Str("Ann".into())),
+            (DataType::Str, PtpValue::Str(String::new())),
+            (
+                DataType::Array(ScalarType::U16),
+                PtpValue::Array(vec![PtpValue::U16(1), PtpValue::U16(2)]),
+            ),
+        ] {
+            let b = v.encode();
+            let mut r = Reader::new(&b);
+            assert_eq!(t.read_value(&mut r).unwrap(), v);
+            assert!(r.is_empty());
+        }
     }
 
     #[test]

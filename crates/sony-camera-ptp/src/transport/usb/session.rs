@@ -165,10 +165,19 @@ impl<I: UsbIo> UsbSession<I> {
         e
     }
 
-    fn check_deadline(deadline: Option<Instant>) -> Result<()> {
+    /// The timeout for the next transfer: `t`, cut down to what is left of
+    /// the transaction's deadline. `Timeout` once the deadline has passed.
+    fn budget(t: Duration, deadline: Option<Instant>) -> Result<Duration> {
         match deadline {
-            Some(d) if Instant::now() >= d => Err(Error::Timeout),
-            _ => Ok(()),
+            Some(d) => {
+                let left = d.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    Err(Error::Timeout)
+                } else {
+                    Ok(t.min(left))
+                }
+            }
+            None => Ok(t),
         }
     }
 
@@ -182,38 +191,50 @@ impl<I: UsbIo> UsbSession<I> {
             );
             return Ok(std::mem::take(&mut self.residual));
         }
-        Self::check_deadline(deadline)?;
+        let t = Self::budget(t, deadline)?;
         let len = self.round_up_in(want);
         self.io.bulk_in(len, t)
     }
 
-    fn write_out(&mut self, bytes: &[u8], t: Duration) -> Result<()> {
+    fn write_out(&mut self, bytes: &[u8], t: Duration, deadline: Option<Instant>) -> Result<()> {
+        let t = Self::budget(t, deadline)?;
         self.io.bulk_out(bytes, t)
     }
 
-    fn send_container(&mut self, header: [u8; 12], payload: &[u8], t: Duration) -> Result<()> {
+    fn send_container(
+        &mut self,
+        header: [u8; 12],
+        payload: &[u8],
+        t: Duration,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
         let total = HEADER_LEN + payload.len();
-        let chunk = self
-            .opts
-            .chunk_size
-            .max(self.io.mps_out())
-            .max(HEADER_LEN + 1);
+        // Every chunk but the last must be a whole number of packets: a
+        // short packet would end the transfer at the device.
+        let mps = self.io.mps_out();
+        let chunk = self.opts.chunk_size.max(HEADER_LEN + 1).div_ceil(mps) * mps;
         let first = payload.len().min(chunk - HEADER_LEN);
         let mut buf = Vec::with_capacity(HEADER_LEN + first);
         buf.extend_from_slice(&header);
         buf.extend_from_slice(&payload[..first]);
-        self.write_out(&buf, t)?;
+        self.write_out(&buf, t, deadline)?;
         for c in payload[first..].chunks(chunk) {
-            self.write_out(c, t)?;
+            self.write_out(c, t, deadline)?;
         }
         // One ZLP after the whole container, never between chunks.
-        if self.opts.send_zlp && total % self.io.mps_out() == 0 {
-            self.write_out(&[], t)?;
+        if self.opts.send_zlp && total % mps == 0 {
+            self.write_out(&[], t, deadline)?;
         }
         Ok(())
     }
 
-    fn send_command(&mut self, tid: u32, cmd: &Command, t: Duration) -> Result<()> {
+    fn send_command(
+        &mut self,
+        tid: u32,
+        cmd: &Command,
+        t: Duration,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
         let mut payload = Vec::with_capacity(cmd.params().len() * 4);
         for p in cmd.params() {
             payload.extend_from_slice(&p.to_le_bytes());
@@ -224,14 +245,21 @@ impl<I: UsbIo> UsbSession<I> {
             cmd.op().0,
             tid,
         );
-        self.send_container(h, &payload, t)
+        self.send_container(h, &payload, t, deadline)
     }
 
-    fn send_data(&mut self, tid: u32, op: OpCode, data: &[u8], t: Duration) -> Result<()> {
+    fn send_data(
+        &mut self,
+        tid: u32,
+        op: OpCode,
+        data: &[u8],
+        t: Duration,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
         let len = u32::try_from(HEADER_LEN + data.len())
             .map_err(|_| Error::InvalidArgument("data phase too large for a PTP container"))?;
         let h = encode_header(len, ContainerType::Data, op.0, tid);
-        self.send_container(h, data, t)
+        self.send_container(h, data, t, deadline)
     }
 
     /// Read one container from Bulk-IN.
@@ -371,11 +399,11 @@ impl<I: UsbIo> UsbSession<I> {
         let t = topts.transfer_timeout;
         let deadline = topts.deadline.map(|d| Instant::now() + d);
         let max_in = topts.max_in_bytes.unwrap_or(u64::MAX);
-        self.send_command(tid, cmd, t)?;
+        self.send_command(tid, cmd, t, deadline)?;
         let mut sent_data = false;
         let mut sink = match data {
             DataPhase::Out(d) => {
-                self.send_data(tid, cmd.op(), d, t)?;
+                self.send_data(tid, cmd.op(), d, t, deadline)?;
                 sent_data = true;
                 DataSink::Discard
             }
@@ -559,6 +587,11 @@ impl<I: UsbIo> PtpTransport for UsbSession<I> {
                 Ok(None) => return Ok(None),
                 Err(e) => return Err(self.note_err(e)),
             }
+            // Parse before checking the deadline, so an event read with a
+            // zero timeout is returned now, not on the next call.
+            if let Some(e) = self.parse_event() {
+                return Ok(Some(e));
+            }
             // A partial event stays buffered for the next call.
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -587,6 +620,9 @@ impl<I: UsbIo> PtpTransport for UsbSession<I> {
         for _ in 0..10 {
             match self.io.class_get_device_status() {
                 Ok(s) if s.len() >= 4 => {
+                    // Bytes 0-1 are wLength: ignore any padding after it.
+                    let w_len = usize::from(u16::from_le_bytes([s[0], s[1]]));
+                    let s = &s[..s.len().min(w_len.max(4))];
                     let code = u16::from_le_bytes([s[2], s[3]]);
                     for ep in s[4..]
                         .chunks_exact(4)
@@ -866,6 +902,55 @@ mod tests {
         .unwrap();
         let sizes: Vec<usize> = s.io.bulk_out.iter().map(|b| b.len()).collect();
         assert_eq!(sizes, vec![12, 13]);
+    }
+
+    #[test]
+    fn out_chunks_are_whole_packets_when_chunk_size_is_not() {
+        // chunk_size 1000 on a 512-byte endpoint: every chunk but the last
+        // must be a multiple of 512, or a short packet ends the transfer.
+        let mut s = UsbSession::new(
+            FakeIo::new(512),
+            UsbOptions::default().with_chunk_size(1000),
+        );
+        s.io.push_in(response(0, 0x2001));
+        let data = vec![7u8; 3000];
+        s.transaction(
+            &Command::new(OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE),
+            DataPhase::Out(&data),
+            &topts(),
+        )
+        .unwrap();
+        let sizes: Vec<usize> = s.io.bulk_out.iter().map(|b| b.len()).collect();
+        assert_eq!(sizes[0], 12, "command");
+        let (last, full) = sizes[1..].split_last().unwrap();
+        assert!(full.iter().all(|n| n % 512 == 0), "{sizes:?}");
+        assert_eq!(full.iter().sum::<usize>() + last, 3012);
+    }
+
+    #[test]
+    fn passed_deadline_times_out_before_any_transfer() {
+        let mut s = session(512);
+        s.io.push_in(response(0, 0x2001));
+        let opts = topts().with_deadline(Some(Duration::ZERO));
+        let r = s.transaction(
+            &Command::new(OpCode::GET_DEVICE_INFO),
+            DataPhase::None,
+            &opts,
+        );
+        assert!(matches!(r, Err(Error::Timeout)));
+        assert!(s.io.bulk_out.is_empty());
+    }
+
+    #[test]
+    fn event_read_with_zero_timeout_is_returned_at_once() {
+        let mut s = session(512);
+        let ev = vec![
+            0x10, 0, 0, 0, 4, 0, 0x03, 0xC2, 0xFF, 0xFF, 0xFF, 0xFF, 0x1D, 0xD2, 0, 0,
+        ];
+        s.io.interrupts.push_back(ev);
+        let e = s.next_event(Duration::ZERO).unwrap();
+        assert_eq!(e.unwrap().code(), EventCode::SONY_DEVICE_PROP_CHANGED);
+        assert!(s.event_buf.is_empty());
     }
 
     #[test]

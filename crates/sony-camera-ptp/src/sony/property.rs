@@ -98,6 +98,8 @@ pub enum ControlType {
     Notch,
     /// A lock: `1` unlock, `2` lock.
     Lock,
+    /// A variable value (v3; e.g. Zoom Operation, Create New Folder).
+    Variable,
     /// Another value.
     Other(u8),
 }
@@ -108,6 +110,7 @@ impl ControlType {
             0x81 => Self::Button,
             0x82 => Self::Notch,
             0x83 => Self::Lock,
+            0x84 => Self::Variable,
             v => Self::Other(v),
         }
     }
@@ -383,6 +386,51 @@ impl PropertySnapshot {
     }
 }
 
+/// A copy of a `0x9209` data phase with every string value (factory
+/// default and current) replaced by `X`s of the same length, for trace
+/// redaction: v3 bodies report lens serial numbers, photographer and
+/// copyright names and similar as strings. The layout (v2 or v3) is the
+/// one that parses the whole reply. `None` if neither does.
+#[cfg_attr(not(feature = "trace"), allow(dead_code))]
+pub(crate) fn redact_strings(data: &[u8]) -> Option<Vec<u8>> {
+    let spans = [ProtocolVersion::V2, ProtocolVersion::V3]
+        .into_iter()
+        .find_map(|v| string_spans(data, v))?;
+    let mut out = data.to_vec();
+    for (start, units) in spans {
+        for i in 0..units {
+            let at = start + 2 * i;
+            out[at..at + 2].copy_from_slice(&u16::from(b'X').to_le_bytes());
+        }
+    }
+    Some(out)
+}
+
+/// Byte offset and length (in UTF-16 units, without the terminator) of
+/// every string value, if `data` parses completely as `version`.
+fn string_spans(data: &[u8], version: ProtocolVersion) -> Option<Vec<(usize, usize)>> {
+    let mut r = Reader::new(data);
+    let declared = r.u64().ok()?;
+    let mut spans = Vec::new();
+    let mut n = 0u64;
+    while !r.is_empty() {
+        let start = r.position();
+        let d = PropertyDesc::parse(&mut r, version).ok()?;
+        n += 1;
+        if d.data_type == DataType::Str {
+            // Code, type, get/set and is-enabled take 6 bytes; then two
+            // PTP strings: a u8 unit count (with the NUL), then the units.
+            let mut at = start + 6;
+            for _ in 0..2 {
+                let count = usize::from(*data.get(at)?);
+                spans.push((at + 1, count.saturating_sub(1)));
+                at += 1 + 2 * count;
+            }
+        }
+    }
+    (n == declared).then_some(spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +549,29 @@ mod tests {
         w.u16(0x5005).u16(0x0004).u8(1).u8(1).u16(2).u16(2).u8(7);
         let s = PropertySnapshot::parse(&w.buf, ProtocolVersion::V2);
         assert!(s.parse_failure().unwrap().reason.contains("form"));
+    }
+
+    #[test]
+    fn string_values_are_redacted_in_place() {
+        let mut w = header(2);
+        w.bytes(RX100M4_5004);
+        // A STR property (Set Photographer) with default "" and current "Ann".
+        w.u16(0xD1CE).u16(0xFFFF).u8(1).u8(1).u8(0);
+        w.u8(4)
+            .u16(u16::from(b'A'))
+            .u16(u16::from(b'n'))
+            .u16(u16::from(b'n'))
+            .u16(0);
+        w.u8(0);
+        let red = redact_strings(&w.buf).unwrap();
+        assert_eq!(red.len(), w.buf.len());
+        let s = PropertySnapshot::parse(&red, ProtocolVersion::V2);
+        assert!(!s.is_partial());
+        assert_eq!(
+            s.get(PropCode(0xD1CE)).unwrap().current,
+            PtpValue::Str("XXX".into())
+        );
+        assert_eq!(s.current(PropCode::COMPRESSION_SETTING), Some(4));
     }
 
     proptest::proptest! {

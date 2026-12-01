@@ -99,8 +99,9 @@ pub struct CapturedObject {
 const MAX_OBJECT_BYTES: u64 = 1 << 31;
 /// Initial buffer for a download; it grows as data arrives.
 const INITIAL_OBJECT_CAPACITY: u64 = 32 << 20;
-/// Focus mode `1` is MF.
-const FOCUS_MODE_MF: i128 = 1;
+/// Focus modes without autofocus: MF, MF reverse (`0x8007`), preset focus
+/// (`0x8009`).
+const MANUAL_FOCUS_MODES: [i128; 3] = [0x0001, 0x8007, 0x8009];
 
 impl<T: PtpTransport> SonyCamera<T> {
     /// Shooting File Info from the last snapshot (`None` if the camera
@@ -152,7 +153,7 @@ impl<T: PtpTransport> SonyCamera<T> {
                     hint: "the camera's settings stayed placeholders; unplug and replug the cable",
                 });
             }
-            self.wait_event_then_refresh(Duration::from_millis(100))?;
+            self.wait_event_then_refresh(super::poll_wait(end))?;
         }
     }
 
@@ -283,9 +284,15 @@ impl<T: PtpTransport> SonyCamera<T> {
                     });
                 }
                 Some(ShootingFileInfo::None) => break,
-                Some(ShootingFileInfo::Processing(_)) => {
+                Some(ShootingFileInfo::Processing(n)) => {
                     if Instant::now() >= wait_end {
-                        break;
+                        return Err(Error::CaptureTimeout {
+                            hint: if n == 1 {
+                                "a shot is still processing in camera memory; drain again later"
+                            } else {
+                                "shots are still processing in camera memory; drain again later"
+                            },
+                        });
                     }
                     self.wait_event_then_refresh(opts.poll_interval)?;
                 }
@@ -351,6 +358,10 @@ impl<T: PtpTransport> SonyCamera<T> {
         if self.quirks.placeholder_settings_after_connect {
             self.wait_settings_ready(opts.ready_timeout)?;
         }
+        // A focus lock left by an earlier shot would read as "focused" right
+        // after S1, ending the focus wait before the camera has focused;
+        // the release then comes too early and no shot is taken.
+        self.release_focus_lock()?;
         if let Some(d) = self.save_destination() {
             if !d.includes_host() {
                 return Err(Error::InvalidArgument(
@@ -444,7 +455,14 @@ impl<T: PtpTransport> SonyCamera<T> {
         out: &mut Vec<CapturedObject>,
     ) -> Result<()> {
         self.prepare_capture(opts, out)?;
-        let af = self.props.current(PropCode::FOCUS_MODE) != Some(FOCUS_MODE_MF);
+        // Wait for autofocus only in an AF mode, and only if the camera
+        // reports Focus Indication (some bodies, e.g. cinema models with
+        // Focus Mode Setting 0xD007 instead of 0x500A, don't).
+        let af = self
+            .props
+            .current(PropCode::FOCUS_MODE)
+            .is_some_and(|m| !MANUAL_FOCUS_MODES.contains(&m))
+            && self.props.get(PropCode::FOCUS_INDICATION).is_some();
         let deadline = opts.timeout.unwrap_or_else(|| self.shot_deadline());
         let mut focus_failed = false;
         let r = (|| {

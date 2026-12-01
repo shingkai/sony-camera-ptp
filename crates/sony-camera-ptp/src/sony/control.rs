@@ -88,10 +88,20 @@ impl<T: PtpTransport> SonyCamera<T> {
         value: ControlValue,
         topts: &TransactionOptions,
     ) -> Result<()> {
+        self.control_device_bytes(code, &value.to_le_bytes(), topts)
+    }
+
+    fn control_device_bytes(
+        &mut self,
+        code: PropCode,
+        data: &[u8],
+        topts: &TransactionOptions,
+    ) -> Result<()> {
+        let params = self.code_params(code);
         self.transport
             .transaction(
-                &Command::new(OpCode::SDIO_CONTROL_DEVICE).with_params(&[u32::from(code.0)])?,
-                DataPhase::Out(&value.to_le_bytes()),
+                &Command::new(OpCode::SDIO_CONTROL_DEVICE).with_params(&params)?,
+                DataPhase::Out(data),
                 topts,
             )?
             .ok_or_error(OpCode::SDIO_CONTROL_DEVICE)?;
@@ -220,11 +230,29 @@ impl<T: PtpTransport> SonyCamera<T> {
     /// share the property's code and take a signed 8-bit step. Other notch
     /// controls (e.g. Near/Far) use the width their descriptor declares.
     pub fn step(&mut self, code: PropCode, steps: i16) -> Result<()> {
+        let narrow = |e| Error::InvalidArgument(e);
         let value = match self.props.get(code) {
             Some(d) if d.control_type() == Some(ControlType::Notch) => match d.data_type {
+                DataType::I8 => ControlValue::I8(step_i8(steps)?),
                 DataType::I16 => ControlValue::I16(steps),
                 DataType::I32 => ControlValue::I32(steps.into()),
-                _ => ControlValue::I8(step_i8(steps)?),
+                DataType::U8 => ControlValue::U8(
+                    u8::try_from(steps)
+                        .map_err(|_| narrow("step out of range for this control"))?,
+                ),
+                DataType::U16 => ControlValue::U16(
+                    u16::try_from(steps)
+                        .map_err(|_| narrow("step out of range for this control"))?,
+                ),
+                DataType::U32 => ControlValue::U32(
+                    u32::try_from(steps)
+                        .map_err(|_| narrow("step out of range for this control"))?,
+                ),
+                _ => {
+                    return Err(narrow(
+                        "this notch control's data type isn't supported; use control_device_value",
+                    ));
+                }
             },
             _ if V2_STEPPED.contains(&code) => {
                 if self.protocol_version().is_v3() {
@@ -237,12 +265,29 @@ impl<T: PtpTransport> SonyCamera<T> {
         self.control_device(code, value)
     }
 
+    /// Send `SDIO_ControlDevice(code)` with any value, encoded as PTP data
+    /// (for controls taking strings or 64-bit values, e.g. v3 Create New
+    /// Folder). Ungated escape hatch.
+    pub fn control_device_value(
+        &mut self,
+        code: PropCode,
+        value: &crate::ptp::PtpValue,
+    ) -> Result<()> {
+        let topts = self.opts.transaction.clone();
+        self.control_device_bytes(code, &value.encode(), &topts)
+    }
+
     /// Set an exposure value (F-number, exposure or flash compensation,
     /// shutter speed, ISO) to `target`: a direct write on v3, stepping on v2
     /// (see [`set_by_steps`](Self::set_by_steps)).
     pub fn set_exposure(&mut self, code: PropCode, target: i128) -> Result<()> {
-        if exposure_order(code, target).is_none() {
+        if exposure_order(code, 0x0001_0001).is_none() {
             return Err(Error::InvalidArgument("not an exposure property"));
+        }
+        if exposure_order(code, target).is_none() {
+            return Err(Error::InvalidArgument(
+                "the target value has no place in the step order (e.g. shutter speed \"--\")",
+            ));
         }
         self.set_by_steps(code, target, |v| exposure_order(code, v).unwrap_or(0.0), 64)
     }
@@ -252,8 +297,11 @@ impl<T: PtpTransport> SonyCamera<T> {
     /// takes a fraction of a second per step. `order` maps a raw value to
     /// a number that grows in the camera's step order (e.g. the exposure
     /// time for shutter speed); the direction of a step is learned from
-    /// the first one. Fails with [`Error::SetNotApplied`] if the target is
-    /// skipped over or a step has no effect.
+    /// the first one. A first step with no effect is retried the other way
+    /// (the camera may be at the end of its range). Fails with
+    /// [`Error::SetNotApplied`] if the target is skipped over, a step has
+    /// no effect, or the target sits at the same place in the order as a
+    /// different current value.
     pub fn set_by_steps(
         &mut self,
         code: PropCode,
@@ -266,6 +314,13 @@ impl<T: PtpTransport> SonyCamera<T> {
         }
         self.refresh_properties()?;
         self.release_focus_lock()?;
+        let not_applied = |cam: &Self| Error::SetNotApplied {
+            prop: code,
+            current: cam
+                .props
+                .get(code)
+                .map_or_else(|| "missing".into(), |d| d.current.to_string()),
+        };
         let goal = order(target);
         let mut sign: i16 = 1; // +1 step moves the order up, until shown otherwise
         let mut learned = false;
@@ -277,9 +332,24 @@ impl<T: PtpTransport> SonyCamera<T> {
                 return Ok(());
             }
             let here = order(now);
+            if here == goal {
+                // Same place in the order but a different value: stepping
+                // can't tell which way to go.
+                return Err(not_applied(self));
+            }
             let want_up = goal > here;
             self.step(code, if want_up { sign } else { -sign })?;
-            self.wait_for_value(code, Duration::from_secs(2), |v| v != Some(now))?;
+            match self.wait_for_value(code, Duration::from_secs(2), |v| v != Some(now)) {
+                Ok(()) => {}
+                Err(Error::SetNotApplied { .. }) if !learned => {
+                    // Ignored: maybe the camera is at the end of its range
+                    // in the direction this step went. Try the other way.
+                    learned = true;
+                    sign = -sign;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             let after = order(self.props.current(code).unwrap_or(now));
             let moved_up = after > here;
             if !learned {
@@ -290,13 +360,14 @@ impl<T: PtpTransport> SonyCamera<T> {
                 }
             }
             if (want_up && after > goal) || (!want_up && after < goal) {
-                return Err(Error::SetNotApplied {
-                    prop: code,
-                    current: self.props.current(code).unwrap_or(now).to_string(),
-                });
+                return Err(not_applied(self));
             }
         }
-        self.wait_for_value(code, Duration::ZERO, |v| v == Some(target))
+        if self.props.current(code) == Some(target) {
+            Ok(())
+        } else {
+            Err(not_applied(self))
+        }
     }
 }
 
@@ -341,7 +412,7 @@ impl<T: PtpTransport> SonyCamera<T> {
         self.shutter_half(ButtonState::Up)?;
         let end = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < end {
-            self.wait_event_then_refresh(Duration::from_millis(100))?;
+            self.wait_event_then_refresh(super::poll_wait(end))?;
             if self.focus_indication() == Some(FocusIndication::Unlocked) {
                 break;
             }

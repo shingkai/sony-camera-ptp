@@ -125,7 +125,6 @@ impl<'a> Reader<'a> {
 
 /// A little-endian writer.
 #[derive(Default, Debug)]
-#[cfg_attr(not(any(test, feature = "trace")), allow(dead_code))]
 pub(crate) struct Writer {
     pub(crate) buf: Vec<u8>,
 }
@@ -157,8 +156,7 @@ impl Writer {
     }
 }
 
-/// Encode a PTP string (used by tests and redaction).
-#[cfg_attr(not(any(test, feature = "trace")), allow(dead_code))]
+/// Encode a PTP string.
 pub(crate) fn write_ptp_string(w: &mut Writer, s: &str) {
     if s.is_empty() {
         w.u8(0);

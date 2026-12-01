@@ -258,6 +258,9 @@ code_newtype! {
     ISO_SENSITIVITY = 0xD21E => "ISO Sensitivity";
     /// Live view status.
     LIVE_VIEW_STATUS = 0xD221 => "Live View Status";
+    /// v3 Position Key Setting: `0` camera dial priority, `1` PC Remote
+    /// setting priority (reset to `0` when the session closes).
+    POSITION_KEY_SETTING = 0xD25A => "Position Key Setting";
     /// Still image save destination.
     STILL_IMAGE_SAVE_DESTINATION = 0xD222 => "Still Image Save Destination";
     /// Near/Far (focus drive) enable status.

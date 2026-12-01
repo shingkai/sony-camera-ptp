@@ -10,6 +10,8 @@ publish = false
 [[bin]]
 name = "sony-camera-ptp"
 path = "src/main.rs"
+# The binary shares its name with the library; documenting both collides.
+doc = false
 
 [dependencies]
 sony-camera-ptp = { path = "../sony-camera-ptp", features = ["usb", "trace"] }

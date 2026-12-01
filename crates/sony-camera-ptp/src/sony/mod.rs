@@ -9,7 +9,7 @@ mod ext_info;
 mod liveview;
 mod model;
 pub mod names;
-mod property;
+pub(crate) mod property;
 pub mod values;
 
 use core::time::Duration;
@@ -46,6 +46,12 @@ pub struct ConnectOptions {
     pub ext_info_attempts: u32,
     /// Delay between those attempts.
     pub ext_info_retry_delay: Duration,
+    /// v3: after connecting, set Position Key Setting (`0xD25A`) to "PC
+    /// Remote setting priority", as Sony's examples do. Otherwise, on
+    /// bodies with physical dials, host writes to the mode, drive and focus
+    /// properties are ignored. The camera resets it when the session
+    /// closes.
+    pub host_priority: bool,
 }
 
 impl Default for ConnectOptions {
@@ -55,6 +61,7 @@ impl Default for ConnectOptions {
             protocol: ProtocolRequest::default(),
             ext_info_attempts: 20,
             ext_info_retry_delay: Duration::from_millis(50),
+            host_priority: true,
         }
     }
 }
@@ -68,6 +75,11 @@ impl ConnectOptions {
     /// Set the protocol request.
     pub fn with_protocol(mut self, p: ProtocolRequest) -> Self {
         self.protocol = p;
+        self
+    }
+    /// Enable or disable the v3 host-priority write.
+    pub fn with_host_priority(mut self, v: bool) -> Self {
+        self.host_priority = v;
         self
     }
 }
@@ -86,6 +98,8 @@ pub struct SonyCamera<T: PtpTransport> {
     shutter: ShutterState,
     live_view_info_read: bool,
     last_live_view: Option<Instant>,
+    vendor_code_version: Option<u32>,
+    extended_codes: bool,
 }
 
 /// Read `DeviceInfo` without opening a session (e.g. to tell PC Remote
@@ -146,6 +160,8 @@ impl<T: PtpTransport> SonyCamera<T> {
             shutter: ShutterState::default(),
             live_view_info_read: false,
             last_live_view: None,
+            vendor_code_version: None,
+            extended_codes: false,
         };
         cam.handshake()?;
         Ok(cam)
@@ -174,27 +190,35 @@ impl<T: PtpTransport> SonyCamera<T> {
         // The camera answers with the version it will speak. An empty reply
         // means it isn't ready yet: retry.
         let requested = self.opts.protocol.initiator_version();
-        let mut ext = None;
-        for attempt in 0..self.opts.ext_info_attempts.max(1) {
-            let mut buf = Vec::new();
-            self.transport
-                .transaction(
-                    &Command::new(OpCode::SDIO_GET_EXT_DEVICE_INFO)
-                        .with_params(&[u32::from(requested)])?,
-                    DataPhase::In(&mut buf),
-                    &topts,
-                )?
-                .ok_or_error(OpCode::SDIO_GET_EXT_DEVICE_INFO)?;
-            if !buf.is_empty() {
-                ext = Some(ExtDeviceInfo::parse(&buf)?);
-                break;
+        self.extended_codes = false;
+        let mut ext = self.get_ext_device_info(requested, false)?;
+        // v3: codes 0xE000-0xEFFF / 0xF000-0xFFFF exist only when the
+        // camera's vendor code version is 3.10 or later, and only if the
+        // host asks for them with the device-property-option flag, on
+        // this and every later SDIO operation.
+        self.vendor_code_version = None;
+        if ext.version.is_v3()
+            && self
+                .device_info
+                .supports_operation(OpCode::SDIO_GET_VENDOR_CODE_VERSION)
+        {
+            let r = self.transport.transaction(
+                &Command::new(OpCode::SDIO_GET_VENDOR_CODE_VERSION),
+                DataPhase::None,
+                &topts,
+            )?;
+            if r.is_ok() {
+                self.vendor_code_version = r.params().first().copied();
             }
-            tracing::debug!(attempt, "empty SDIO_GetExtDeviceInfo reply; retrying");
-            std::thread::sleep(self.opts.ext_info_retry_delay);
+            if self
+                .vendor_code_version
+                .is_some_and(|v| v >= EXTENDED_CODES_VERSION)
+            {
+                ext = self.get_ext_device_info(requested, true)?;
+                self.extended_codes = true;
+            }
+            tracing::info!(vendor_code_version = ?self.vendor_code_version, extended = self.extended_codes, "v3 vendor code version");
         }
-        let ext = ext.ok_or(Error::NotReady {
-            hint: "the camera never returned its extended device info; reconnect",
-        })?;
         if let ProtocolVersion::Unknown(v) = ext.version {
             tracing::warn!(
                 version = v,
@@ -207,8 +231,55 @@ impl<T: PtpTransport> SonyCamera<T> {
         self.sdio_connect(3)?;
         self.device_info = read_device_info(&mut self.transport, &topts)?;
         self.refresh_properties()?;
+        if self.opts.host_priority
+            && self.ext.version.is_v3()
+            && self.props.get(PropCode::POSITION_KEY_SETTING).is_some()
+        {
+            let r = self.set_property_raw(PropCode::POSITION_KEY_SETTING, 1)?;
+            if !r.is_ok() {
+                tracing::warn!(code = %r.code(), "setting PC Remote priority was refused");
+            }
+        }
         self.connected_at = Instant::now();
         Ok(())
+    }
+
+    /// `SDIO_GetExtDeviceInfo`, retried while the reply is empty (the
+    /// camera isn't ready yet).
+    fn get_ext_device_info(&mut self, requested: u16, extended: bool) -> Result<ExtDeviceInfo> {
+        let topts = self.opts.transaction.clone();
+        let mut params = vec![u32::from(requested)];
+        if extended {
+            params.push(1);
+        }
+        for attempt in 0..self.opts.ext_info_attempts.max(1) {
+            let mut buf = Vec::new();
+            self.transport
+                .transaction(
+                    &Command::new(OpCode::SDIO_GET_EXT_DEVICE_INFO).with_params(&params)?,
+                    DataPhase::In(&mut buf),
+                    &topts,
+                )?
+                .ok_or_error(OpCode::SDIO_GET_EXT_DEVICE_INFO)?;
+            if !buf.is_empty() {
+                return ExtDeviceInfo::parse(&buf);
+            }
+            tracing::debug!(attempt, "empty SDIO_GetExtDeviceInfo reply; retrying");
+            std::thread::sleep(self.opts.ext_info_retry_delay);
+        }
+        Err(Error::NotReady {
+            hint: "the camera never returned its extended device info; reconnect",
+        })
+    }
+
+    /// Parameters for an SDIO operation on `code`: the code, plus the
+    /// extended-code flag when it was negotiated.
+    pub(crate) fn code_params(&self, code: PropCode) -> Vec<u32> {
+        if self.extended_codes {
+            vec![u32::from(code.0), 1]
+        } else {
+            vec![u32::from(code.0)]
+        }
     }
 
     fn sdio_connect(&mut self, phase: u32) -> Result<()> {
@@ -232,12 +303,14 @@ impl<T: PtpTransport> SonyCamera<T> {
             .transaction
             .clone()
             .with_max_in_bytes(Some(4 << 20));
+        let cmd = if self.extended_codes {
+            // Param 1: all data (not just differences); param 2: extended codes.
+            Command::new(OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO).with_params(&[0, 1])?
+        } else {
+            Command::new(OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO)
+        };
         self.transport
-            .transaction(
-                &Command::new(OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO),
-                DataPhase::In(&mut buf),
-                &topts,
-            )?
+            .transaction(&cmd, DataPhase::In(&mut buf), &topts)?
             .ok_or_error(OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO)?;
         self.props = PropertySnapshot::parse(&buf, self.ext.version);
         Ok(&self.props)
@@ -279,11 +352,40 @@ impl<T: PtpTransport> SonyCamera<T> {
             .ok_or(Error::InvalidArgument(
                 "value doesn't fit the property's data type",
             ))?;
+        self.send_property_bytes(code, &bytes)
+    }
+
+    /// Write any property value, including strings (v3 has string
+    /// properties such as Date/Time Setting, Image ID, photographer and
+    /// copyright). The value's type must match the property's data type
+    /// and be allowed by its form.
+    pub fn set_property_value(&mut self, code: PropCode, value: &PtpValue) -> Result<()> {
+        let desc = self.props.require(code)?;
+        let type_ok = match (desc.data_type, value) {
+            (crate::ptp::DataType::Str, PtpValue::Str(_)) => true,
+            (t, v) => v.as_i128().and_then(|i| t.value_from_i128(i)).as_ref() == Some(v),
+        };
+        if !type_ok {
+            return Err(Error::InvalidArgument(
+                "value doesn't match the property's data type",
+            ));
+        }
+        if !desc.form.allows(value) {
+            return Err(Error::InvalidArgument(
+                "value isn't in the property's allowed values",
+            ));
+        }
+        self.send_property_bytes(code, &value.encode())?
+            .ok_or_error(OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE)?;
+        Ok(())
+    }
+
+    fn send_property_bytes(&mut self, code: PropCode, bytes: &[u8]) -> Result<Response> {
         let topts = self.opts.transaction.clone();
+        let params = self.code_params(code);
         self.transport.transaction(
-            &Command::new(OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE)
-                .with_params(&[u32::from(code.0)])?,
-            DataPhase::Out(&bytes),
+            &Command::new(OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE).with_params(&params)?,
+            DataPhase::Out(bytes),
             &topts,
         )
     }
@@ -310,7 +412,7 @@ impl<T: PtpTransport> SonyCamera<T> {
     ) -> Result<()> {
         let end = Instant::now() + timeout;
         loop {
-            self.wait_event_then_refresh(Duration::from_millis(100))?;
+            self.wait_event_then_refresh(poll_wait(end))?;
             let now = self.props.current(code);
             if done(now) {
                 return Ok(());
@@ -352,6 +454,17 @@ impl<T: PtpTransport> SonyCamera<T> {
     /// The extended device info from the handshake.
     pub fn ext_device_info(&self) -> &ExtDeviceInfo {
         &self.ext
+    }
+
+    /// The v3 vendor code version (×100, e.g. `0x136` = 3.10), when the
+    /// camera reports one.
+    pub fn vendor_code_version(&self) -> Option<u32> {
+        self.vendor_code_version
+    }
+
+    /// Whether the v3 extended codes (`0xE000`-`0xFFFF`) are enabled.
+    pub fn extended_codes(&self) -> bool {
+        self.extended_codes
     }
 
     /// The negotiated protocol version.
@@ -409,7 +522,12 @@ impl<T: PtpTransport> SonyCamera<T> {
         if outcome == RecoveryOutcome::PipeRestored && self.open {
             if let Err(e) = self.refresh_properties() {
                 tracing::warn!(error = %e, "the session didn't survive recovery; reconnecting");
-                self.transport.recover()?;
+                // Only a desynced pipe needs another transport recovery;
+                // after a protocol answer (e.g. SessionNotOpen) the pipe is
+                // fine and only the session needs redoing.
+                if e.needs_recovery() {
+                    self.transport.recover()?;
+                }
                 outcome = RecoveryOutcome::DeviceReset;
             }
         }
@@ -462,6 +580,16 @@ impl<T: PtpTransport> Drop for SonyCamera<T> {
             tracing::debug!(error = %e, "closing the session on drop failed");
         }
     }
+}
+
+/// Vendor code version from which v3 cameras offer the extended codes (3.10).
+const EXTENDED_CODES_VERSION: u32 = 0x0136;
+
+/// How long to wait for an event before the next poll: 100 ms, or less if
+/// `end` is sooner.
+pub(crate) fn poll_wait(end: Instant) -> Duration {
+    end.saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(100))
 }
 
 /// `PtpValue` helpers used for writes.

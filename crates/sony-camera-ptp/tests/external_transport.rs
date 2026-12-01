@@ -18,6 +18,7 @@ struct Step {
     params: Vec<u32>,
     data_in: Vec<u8>,
     code: ResponseCode,
+    resp_params: Vec<u32>,
 }
 
 struct Scripted {
@@ -49,7 +50,7 @@ impl Scripted {
             DataPhase::None => 0,
         };
         self.sent.push((cmd.op(), cmd.params().to_vec(), out));
-        Response::new(s.code, &[], n)
+        Response::new(s.code, &s.resp_params, n)
     }
 }
 
@@ -106,18 +107,21 @@ fn u16_array(v: &[u16], out: &mut Vec<u8>) {
 }
 
 fn device_info(vendor_ext: u32) -> Vec<u8> {
+    device_info_with(vendor_ext, &[])
+}
+
+fn device_info_with(vendor_ext: u32, extra_ops: &[u16]) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(&100u16.to_le_bytes());
     b.extend_from_slice(&vendor_ext.to_le_bytes());
     b.extend_from_slice(&100u16.to_le_bytes());
     ptp_string("Sony PTP Extensions", &mut b);
     b.extend_from_slice(&0u16.to_le_bytes());
-    u16_array(
-        &[
-            0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9205, 0x9207, 0x9209,
-        ],
-        &mut b,
-    );
+    let mut ops = vec![
+        0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9205, 0x9207, 0x9209,
+    ];
+    ops.extend_from_slice(extra_ops);
+    u16_array(&ops, &mut b);
     u16_array(&[0xC201, 0xC203], &mut b);
     u16_array(&[], &mut b);
     u16_array(&[], &mut b);
@@ -135,6 +139,7 @@ fn step(op: OpCode, params: &[u32], data_in: Vec<u8>) -> Step {
         params: params.to_vec(),
         data_in,
         code: ResponseCode::OK,
+        resp_params: Vec::new(),
     }
 }
 
@@ -240,4 +245,50 @@ fn v2_can_be_requested() {
     )
     .unwrap();
     assert_eq!(cam.protocol_version(), ProtocolVersion::V2);
+}
+
+#[test]
+fn v3_extended_codes_and_host_priority() {
+    // A v3 body with vendor code version 3.10 and a Position Key Setting.
+    let ext = vec![0x2C, 0x01, 1, 0, 0, 0, 0x5A, 0xD2, 1, 0, 0, 0, 0xC1, 0xD2];
+    let mut all = vec![1, 0, 0, 0, 0, 0, 0, 0];
+    // 0xD25A, UINT8, get/set, enabled, default 0, current 0, enum set [0,1], get/set [0,1].
+    all.extend_from_slice(&[
+        0x5A, 0xD2, 0x02, 0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x01, 0x02, 0x00,
+        0x00, 0x01,
+    ]);
+    let di = device_info_with(0x11, &[0x9216]);
+    let mut vendor = step(OpCode::SDIO_GET_VENDOR_CODE_VERSION, &[], vec![]);
+    vendor.resp_params = vec![0x136];
+    let steps = vec![
+        step(OpCode::GET_DEVICE_INFO, &[], di.clone()),
+        step(OpCode::OPEN_SESSION, &[1], vec![]),
+        step(OpCode::SDIO_CONNECT, &[1, 0, 0], vec![0; 8]),
+        step(OpCode::SDIO_CONNECT, &[2, 0, 0], vec![0; 8]),
+        step(OpCode::SDIO_GET_EXT_DEVICE_INFO, &[0x12C], ext.clone()),
+        vendor,
+        step(OpCode::SDIO_GET_EXT_DEVICE_INFO, &[0x12C, 1], ext),
+        step(OpCode::SDIO_CONNECT, &[3, 0, 0], vec![0; 8]),
+        step(OpCode::GET_DEVICE_INFO, &[], di),
+        step(OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO, &[0, 1], all),
+        step(OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE, &[0xD25A, 1], vec![]),
+        step(OpCode::CLOSE_SESSION, &[], vec![]),
+    ];
+    let t = Scripted {
+        steps: steps.into(),
+        sent: Vec::new(),
+    };
+    let mut cam = SonyCamera::connect(t, ConnectOptions::default()).unwrap();
+    assert_eq!(cam.protocol_version(), ProtocolVersion::V3);
+    assert!(cam.extended_codes());
+    assert_eq!(cam.vendor_code_version(), Some(0x136));
+    cam.close().unwrap();
+    let t = cam.transport_mut();
+    assert!(t.steps.is_empty());
+    let prio = t
+        .sent
+        .iter()
+        .find(|s| s.0 == OpCode::SDIO_SET_EXT_DEVICE_PROP_VALUE)
+        .unwrap();
+    assert_eq!(prio.2, vec![1], "PC Remote priority written as one byte");
 }

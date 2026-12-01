@@ -4,7 +4,8 @@ use core::time::Duration;
 use std::io::Write;
 use std::time::Instant;
 
-use super::trace_format::{FORMAT_VERSION, SAME_AS_PREVIOUS, TraceRecord, TraceResponse, to_hex};
+use super::SAME_AS_PREVIOUS;
+use super::trace_format::{FORMAT_VERSION, TraceRecord, TraceResponse, to_hex};
 use super::{
     Command, DataPhase, Event, PtpTransport, RecoveryOutcome, Response, TransactionOptions,
     TransportCapabilities,
@@ -17,13 +18,14 @@ use crate::ptp::DeviceInfo;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RecordOptions {
-    /// Redact identifying data (serial number) and elide object payloads.
+    /// Redact identifying data (the serial number, string property values)
+    /// and elide object payloads.
     /// Data lengths are always kept.
     pub redact: bool,
     /// Data phases longer than this are elided (length kept).
     pub max_data_bytes: usize,
     /// Store an incoming data phase identical to the previous one of the
-    /// same operation as [`SAME_AS_PREVIOUS`](super::SAME_AS_PREVIOUS).
+    /// same operation as [`SAME_AS_PREVIOUS`].
     /// On by default: repeated polls otherwise dominate trace size.
     pub compact: bool,
 }
@@ -58,7 +60,11 @@ impl RecordOptions {
 }
 
 /// Operations whose payloads are camera content (images), elided when redacting.
-const CONTENT_OPS: &[OpCode] = &[OpCode::GET_OBJECT];
+const CONTENT_OPS: &[OpCode] = &[
+    OpCode::GET_OBJECT,
+    OpCode::GET_PARTIAL_OBJECT,
+    OpCode::GET_THUMB,
+];
 
 /// Replace the serial number with `X`s of the same length (so lengths and
 /// framing stay identical).
@@ -154,6 +160,12 @@ impl<T: PtpTransport> RecordingTransport<T> {
             || bytes.len() as u64 != total
         {
             return (None, true);
+        }
+        if self.opts.redact && op == OpCode::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO {
+            return match crate::sony::property::redact_strings(bytes) {
+                Some(r) => (Some(to_hex(&r)), false),
+                None => (None, true),
+            };
         }
         if self.opts.redact && op == OpCode::GET_DEVICE_INFO {
             return match redact_device_info(bytes) {
