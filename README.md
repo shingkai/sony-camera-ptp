@@ -148,58 +148,64 @@ The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); de
 
 ## Supported cameras
 
-Sony lists the models below as supporting PC Remote control (the Tested column is ours). They should work over USB; models with only a Network tick are controlled over a network, which this library doesn't support yet. Cameras from before 2020 use protocol version 2 (tested); 2020 and later use version 3 (implemented, not yet tested).
+**Only USB is supported for now.** Network control (PTP/IP over Wi-Fi or wired LAN) is on the [roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control), but neither camera we test with offers PTP/IP remote control, so it waits for newer hardware.
+
+Sony lists the models below as supporting its Camera Control PTP protocol; the PTP 3, PTP 2, USB and Network columns are Sony's. The DSC-RX100M4 isn't on Sony's list; its row comes from our own testing. **Library support** is ours:
+
+- **PTP 2 or PTP 3:** the library asks for protocol version 3 and falls back to version 2, so a camera that speaks both runs PTP 3. Version 2 is tested on hardware; version 3 is implemented but not yet tested.
+- **USB or network:** the library supports USB only, so models that Sony lists for network control only can't be used yet.
+- **Tested** means we've run it on that model ourselves; **Untested** cameras should work, and [validating yours](#validate-your-camera) helps.
 
 <details>
-<summary>Sony's compatibility list</summary>
+<summary>Compatibility list</summary>
 
-| Model | Tested | PTP 3 | PTP 2 | USB | Network |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| ILCE-1M2 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-1 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-9M3 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-9M2 | | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7RM6 | | ✓ | | ✓ | ✓ |
-| ILCE-7RM5 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7RM4A | | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7RM4 | | ✓ | ✓ | ✓ | ✓ |
-| ILCE-7M5 | | ✓ | | ✓ | ✓ |
-| ILCE-7M4 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7SM3 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7RM3A | | | ✓ | ✓ | |
-| ILCE-7M3 | ✓ | | ✓ | ✓ | ✓ |
-| ILCE-7M2 | | | ✓ | ✓ | |
-| ILCE-7CM2 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7CR | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-7C | | ✓ | ✓ | ✓ | ✓ |
-| ILCE-6700 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILCE-6600 | | | ✓ | ✓ | |
-| ILCE-6400(A) | | | ✓ | ✓ | |
-| ILCE-6100(A) | | | ✓ | ✓ | |
-| ILX-LR1 | | ✓ | ✓⁴ | ✓ | ✓ |
-| MPC-2610 | | ✓¹² | | | ✓ |
-| ILME-FR7 | | ✓² | | | ✓ |
-| ILME-FX6 | | ✓¹² | | | ✓ |
-| ILME-FX3(A) | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILME-FX2 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ILME-FX30 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E1 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E10M2 | | ✓ | ✓⁴ | ✓ | ✓ |
-| ZV-E10 | | ✓ | ✓ | ✓ | ✓ |
-| ZV-1M2 | | ✓ | ✓ | ✓ | |
-| ZV-1F | | ✓ | ✓ | ✓ | |
-| ZV-1(A) | | ✓ | ✓ | ✓ | |
-| DSC-RX1RM3 | | ✓ | | ✓ | ✓ |
-| DSC-RX0M2 | | ✓ | ✓ | ✓ | |
-| DSC-RX100M7(A) | | ✓ | ✓ | ✓ | |
-| DSC-RX100M5A | | | ✓ | ✓ | |
-| DSC-RX10M4 | | | ✓ | ✓ | |
-| DSC-HX99 | | | ✓ | ✓ | |
-| PXW-Z300 / Z380 | | ✓¹² | | | ✓ |
-| PXW-Z200 | | ✓¹² | | | ✓ |
-| HXR-NX800 | | ✓¹² | | | ✓ |
-| BRC-AM7 | | ✓² | | | ✓ |
-| DSC-RX100M4 (not on Sony's list) | ✓ | | ✓ | ✓ | |
+| Model | PTP 3 | PTP 2 | USB | Network | Library support |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| ILCE-1M2 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-1 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-9M3 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-9M2 | ✓ | ✓ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7RM6 | ✓ | | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7RM5 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7RM4A | ✓ | ✓ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7RM4 | ✓ | ✓ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7M5 | ✓ | | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7M4 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7SM3 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7RM3A | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| ILCE-7M3 | | ✓ | ✓ | ✓ | Tested (PTP 2, USB) |
+| ILCE-7M2 | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| ILCE-7CM2 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7CR | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-7C | ✓ | ✓ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-6700 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILCE-6600 | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| ILCE-6400(A) | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| ILCE-6100(A) | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| ILX-LR1 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| MPC-2610 | ✓¹² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| ILME-FR7 | ✓² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| ILME-FX6 | ✓¹² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| ILME-FX3(A) | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILME-FX2 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ILME-FX30 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ZV-E1 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ZV-E10M2 | ✓ | ✓⁴ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ZV-E10 | ✓ | ✓ | ✓ | ✓ | Untested (PTP 3, USB) |
+| ZV-1M2 | ✓ | ✓ | ✓ | | Untested (PTP 3, USB) |
+| ZV-1F | ✓ | ✓ | ✓ | | Untested (PTP 3, USB) |
+| ZV-1(A) | ✓ | ✓ | ✓ | | Untested (PTP 3, USB) |
+| DSC-RX1RM3 | ✓ | | ✓ | ✓ | Untested (PTP 3, USB) |
+| DSC-RX0M2 | ✓ | ✓ | ✓ | | Untested (PTP 3, USB) |
+| DSC-RX100M7(A) | ✓ | ✓ | ✓ | | Untested (PTP 3, USB) |
+| DSC-RX100M5A | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| DSC-RX100M4 | | ✓ | ✓ | | Tested (PTP 2, USB) |
+| DSC-RX10M4 | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| DSC-HX99 | | ✓ | ✓ | | Untested (PTP 2, USB) |
+| PXW-Z300 / Z380 | ✓¹² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| PXW-Z200 | ✓¹² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| HXR-NX800 | ✓¹² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
+| BRC-AM7 | ✓² | | | ✓ | Unsupported ([see roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control)) |
 
 ¹ No live view. ² No contents transfer mode. ⁴ Sony marks PTP 2 as deprecated on this body and may drop it by 2027.
 
