@@ -9,7 +9,7 @@ Control Sony cameras from your computer over USB, in pure Rust: take pictures (s
 
 It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so there are no Sony drivers, SDKs or C libraries to install. It comes as a **library** (`sony-camera-ptp`) and a **command-line tool** (`sony-camera-ptp-cli`).
 
-> **Version 0.1.** Tested on the Sony RX100 IV and a7 III, on Linux and macOS, but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
+> **Version 0.2.** Tested on the Sony RX100 IV and a7 III, on Linux and macOS, but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
 *This project is not affiliated with, endorsed by or supported by Sony. "Sony", "Alpha" and the camera model names are trademarks of their owners. Controlling a camera through third-party software is at your own risk.*
 
