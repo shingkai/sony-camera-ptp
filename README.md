@@ -11,6 +11,8 @@ It uses the camera's **PC Remote** mode (Sony's Camera Control PTP protocol), so
 
 > **Version 0.1.** Tested on the Sony RX100 IV and a7 III, on Linux and macOS, but all [supported cameras](#supported-cameras) should work. Cameras from 2020 onwards use a newer protocol version that is implemented but not yet tested on hardware; if you have one, [validating it](#validate-your-camera) helps a lot.
 
+*This project is not affiliated with, endorsed by or supported by Sony. "Sony", "Alpha" and the camera model names are trademarks of their owners. Controlling a camera through third-party software is at your own risk.*
+
 ## Quick start
 
 ### 1. Set up the camera
@@ -148,13 +150,11 @@ The library returns the camera's files and frames as bytes (JPEG, RAW, HEIF); de
 
 ## Supported cameras
 
-**Only USB is supported for now.** Network control (PTP/IP over Wi-Fi or wired LAN) is on the [roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control), but neither camera we test with offers PTP/IP remote control, so it waits for newer hardware.
+**Only USB is supported for now.** Network control (PTP/IP over Wi-Fi or wired LAN) is on the [roadmap](https://github.com/shingkai/sony-camera-ptp/blob/main/DEVELOPING.md#network-control).
 
-Sony lists the models below as supporting its Camera Control PTP protocol; the PTP 3, PTP 2, USB and Network columns are Sony's. The DSC-RX100M4 isn't on Sony's list; its row comes from our own testing. **Library support** is ours:
-
-- **PTP 2 or PTP 3:** the library asks for protocol version 3 and falls back to version 2, so a camera that speaks both runs PTP 3. Version 2 is tested on hardware; version 3 is implemented but not yet tested.
-- **USB or network:** the library supports USB only, so models that Sony lists for network control only can't be used yet.
-- **Tested** means we've run it on that model ourselves; **Untested** cameras should work, and [validating yours](#validate-your-camera) helps.
+- **PTP 2 or PTP 3:** the library asks for version 3 and falls back to version 2, so cameras that speak both run PTP 3. Version 2 is tested on hardware; version 3 is implemented but not yet tested. [Help us test them!](#validate-your-camera)
+- **USB or network:** network-only models are unsupported until network control lands.
+- **Tested** means we've run it on that model; **Untested** cameras should work.
 
 <details>
 <summary>Compatibility list</summary>
@@ -259,5 +259,3 @@ Licensed under either of
 at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
-
-This project is not affiliated with, endorsed by or supported by Sony. "Sony", "Alpha" and the camera model names are trademarks of their owners. Controlling a camera through third-party software is at your own risk.
